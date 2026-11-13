@@ -1,0 +1,421 @@
+"""Metadata-first BRO groundwater heads and cautious, screen-aware flow comparisons."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import json
+import logging
+
+import head_cache
+import hydropandas as hpd
+from lxml import etree
+import numpy as np
+import pandas as pd
+import requests
+from requests.adapters import HTTPAdapter
+from shapely.geometry import LineString, Point
+from urllib3.util.retry import Retry
+
+from borelogs import MAP_TILE_SIZE_M, SOURCE, finite_number, map_extent, map_tiles, parse_characteristics, review_status
+from geology_section import TO_WGS, map_trace, validate_request
+
+LOGGER = logging.getLogger(__name__)
+START = pd.Timestamp("2000-01-01", tz="UTC")
+GM = SOURCE + "/gm"
+
+
+def metadata_get(url: str, params: dict | None = None) -> requests.Response:
+    with requests.Session() as session:
+        session.mount("https://", HTTPAdapter(max_retries=Retry(
+            total=4, backoff_factor=1, status_forcelist=[429, 502, 503, 504],
+        )))
+        response = session.get(url, params=params, timeout=(10, 60))
+        response.raise_for_status()
+        return response
+
+
+def xml_response(content: bytes) -> etree._Element:
+    root = etree.fromstring(content, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    if root.xpath("//*[local-name()='responseType']/text()") != ["dispatch"]:
+        raise ValueError("BRO groundwater request was rejected: " + "".join(root.itertext())[:500])
+    return root
+
+
+@lru_cache(maxsize=4096)
+def dossier_period(identifier: str, retrieval_day: str, generation: int = 0) -> dict:
+    # A future observation window returns dossier metadata, not the measurement series.
+    response = metadata_get(
+        GM + f"/gld/v1/objects/{identifier}",
+        params={"observationPeriodBeginDate": "9999-12-30", "observationPeriodEndDate": "9999-12-31"},
+    )
+    root = xml_response(response.content)
+    if root.xpath("//*[local-name()='MeasurementTVP']"):
+        raise ValueError(f"{identifier}: BRO did not honour the metadata-only observation window.")
+    first = root.xpath("//*[local-name()='researchFirstDate']/text()")
+    last = root.xpath("//*[local-name()='researchLastDate']/text()")
+    review = root.xpath("//*[local-name()='underReview']/text()")
+    status = root.xpath("//*[local-name()='registrationStatus']/text()")
+    if not first and not last and status == ["geregistreerd"]:
+        return {
+            "id": identifier, "first_date": None, "last_date": None,
+            "under_review": review_status(review[0] if review else None), "recent": False,
+        }
+    if len(first) != 1 or len(last) != 1:
+        raise ValueError(f"{identifier}: observation-period metadata is missing.")
+    begin, end = pd.to_datetime(first[0], utc=True), pd.to_datetime(last[0], utc=True)
+    if pd.isna(begin) or pd.isna(end) or begin > end:
+        raise ValueError(f"{identifier}: observation-period metadata is invalid.")
+    return {
+        "id": identifier, "first_date": first[0], "last_date": last[0],
+        "under_review": review_status(review[0] if review else None),
+        "recent": end >= START and begin <= pd.Timestamp(retrieval_day, tz="UTC") + pd.Timedelta(days=1),
+    }
+
+
+@lru_cache(maxsize=4096)
+def well_relations(identifier: str, retrieval_day: str, generation: int = 0) -> tuple[tuple[int, tuple[str, ...]], ...]:
+    response = metadata_get(GM + f"/v1/gmw-relations/{identifier}")
+    data = response.json()
+    if data.get("gmwBroId") != identifier or not isinstance(data.get("monitoringTubeReferences"), list):
+        raise ValueError(f"{identifier}: unrecognised BRO well-relations response.")
+    relations = []
+    for tube in data["monitoringTubeReferences"]:
+        if not isinstance(tube, dict) or not isinstance(tube.get("gldReferences"), list):
+            raise ValueError(f"{identifier}: invalid monitoring tube relations.")
+        number = tube.get("tubeNumber")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError(f"{identifier}: invalid monitoring tube number.")
+        references = tube["gldReferences"]
+        if any(not isinstance(reference, dict) or not isinstance(reference.get("broId"), str)
+               or not reference["broId"].strip() for reference in references):
+            raise ValueError(f"{identifier}: invalid groundwater dossier reference.")
+        relations.append((number, tuple(reference["broId"] for reference in references)))
+    return tuple(relations)
+
+
+def well_tubes(identifier: str, retrieval_day: str) -> tuple[list[dict], list[dict]]:
+    cached, _, generation = head_cache.load("well-tubes", identifier)
+    if cached is not None:
+        if not isinstance(cached, dict) or not isinstance(cached.get("tubes"), list):
+            raise ValueError("Invalid cached well metadata. Refresh the BRO head cache.")
+        return cached["tubes"], []
+    tubes, failures = [], []
+    for number, references in well_relations(identifier, retrieval_day, generation):
+        periods = []
+        for reference in references:
+            try:
+                period = dossier_period(reference, retrieval_day, generation)
+                if period["recent"]:
+                    periods.append(period)
+            except Exception as error:
+                LOGGER.exception("BRO dossier metadata failed for %s", reference)
+                failures.append({"id": reference, "error": f"{type(error).__name__}: {error}"})
+        if periods:
+            tubes.append({"tube_nr": number, "dossiers": periods})
+    if not failures:
+        retrieved = datetime.now(timezone.utc).isoformat()
+        for tube in tubes:
+            tube["metadata_retrieved_at"] = retrieved
+        head_cache.store("well-tubes", identifier, {"tubes": tubes}, retrieved, generation)
+    return tubes, failures
+
+
+def well_tile(session: requests.Session, tile: tuple) -> list[dict]:
+    key = json.dumps(tile)
+    cached, _, generation = head_cache.load("well-tile", key)
+    if cached is not None:
+        if not isinstance(cached, list):
+            raise ValueError("Invalid cached well locations. Refresh the BRO head cache.")
+        return cached
+    west, south, east, north = TO_WGS.transform_bounds(*tile, densify_pts=21)
+    response = session.post(
+        GM + "/gmw/v1/characteristics/searches",
+        json={"area": {"boundingBox": {
+            "lowerCorner": {"lat": south, "lon": west}, "upperCorner": {"lat": north, "lon": east},
+        }}}, timeout=(10, 60),
+    )
+    response.raise_for_status()
+    found, _ = parse_characteristics(response.content, "GMW")
+    retrieved = datetime.now(timezone.utc).isoformat()
+    for well in found:
+        well["location_retrieved_at"] = retrieved
+    head_cache.store("well-tile", key, found, retrieved, generation)
+    return found
+
+
+def search_recent_locations(bbox: tuple, line: LineString | None = None, buffer: float | None = None) -> dict:
+    """Search wells, then GLD period metadata; never download observations here."""
+    wells, failures = {}, []
+    with requests.Session() as session:
+        xmin, ymin, xmax, ymax = bbox
+        aligned = tuple(float(value) for value in (
+            np.floor(xmin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.floor(ymin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
+            np.ceil(xmax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.ceil(ymax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
+        ))
+        for tile in map_tiles(aligned):
+            try:
+                for well in well_tile(session, tile):
+                    x, y = well["x_rd"], well["y_rd"]
+                    if not (xmin <= x <= xmax and ymin <= y <= ymax):
+                        continue
+                    point = Point(x, y)
+                    if line is not None and buffer is not None and line.distance(point) > buffer:
+                        continue
+                    wells[well["id"]] = {
+                        **well, "distance_m": float(line.project(point)) if line is not None else None,
+                        "offset_m": float(line.distance(point)) if line is not None else None,
+                    }
+            except Exception as error:
+                LOGGER.exception("BRO groundwater location search failed for %s", tile)
+                failures.append({"id": str(tile), "error": f"{type(error).__name__}: {error}"})
+    locations = []
+    today = datetime.now(timezone.utc).date().isoformat()
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = {executor.submit(well_tubes, identifier, today): well for identifier, well in wells.items()}
+        for future in as_completed(futures):
+            well = futures[future]
+            try:
+                tubes, errors = future.result()
+                failures.extend(errors)
+                for tube in tubes:
+                    locations.append({
+                        **well, **tube, "well_id": well["id"], "id": f'{well["id"]}_{tube["tube_nr"]}',
+                        "under_review": well["under_review"] is True or any(
+                            dossier["under_review"] is True for dossier in tube["dossiers"]
+                        ),
+                        "first_date": min(dossier["first_date"] for dossier in tube["dossiers"]),
+                        "last_date": max(dossier["last_date"] for dossier in tube["dossiers"]),
+                    })
+            except Exception as error:
+                LOGGER.exception("BRO groundwater metadata failed for %s", well["id"])
+                failures.append({"id": well["id"], "error": f"{type(error).__name__}: {error}"})
+    locations.sort(key=lambda location: (location["well_id"], location["tube_nr"]))
+    return {
+        "status": "partial" if locations and failures else "error" if failures else "ok",
+        "source": GM, "created": datetime.now(timezone.utc).isoformat(),
+        "period_start": START.isoformat(), "period_end": datetime.now(timezone.utc).isoformat(),
+        "crs": "EPSG:28992", "locations": locations, "failures": failures,
+        "searched_wells": len(wells),
+        "warnings": [
+            "Map availability is based on BRO dossier observation-period metadata overlapping 2000-present, "
+            "not the well registration date. Gaps or missing values can still produce an empty recent series.",
+            "Metadata only: no groundwater head observations have been downloaded for these map locations.",
+            "Registered dossiers without research dates have no declared measurements and are excluded.",
+            "Well locations and complete availability metadata are cached on disk until manually refreshed, "
+            "including across server restarts. They may be outdated; per-location retrieval times are exported. "
+            "Failed metadata lookups are retried, not cached.",
+        ],
+    }
+
+
+def retrieve_head_locations(payload: dict) -> dict:
+    _, bbox = map_extent(payload)
+    return search_recent_locations(bbox)
+
+
+def refresh_head_cache(payload: dict) -> dict:
+    removed = head_cache.clear()
+    well_relations.cache_clear()
+    dossier_period.cache_clear()
+    return {"status": "ok", "removed_entries": removed}
+
+
+def normalize_head(obs: hpd.GroundwaterObs, location: dict, line: LineString, buffer: float, now: pd.Timestamp) -> dict:
+    if obs.location != location["well_id"] or obs.tube_nr != location["tube_nr"]:
+        raise ValueError(f"{location['id']}: returned monitoring well/filter does not match the request.")
+    if obs.unit != "m NAP":
+        raise ValueError(f"{location['id']}: head unit must be m NAP, received {obs.unit!r}.")
+    if obs.crs is None or obs.crs.to_epsg() != 28992:
+        raise ValueError(f"{location['id']}: monitoring coordinates must be EPSG:28992.")
+    x, y = finite_number(obs.x), finite_number(obs.y)
+    if x is None or y is None:
+        raise ValueError(f"{location['id']}: monitoring coordinates are missing.")
+    point = Point(x, y)
+    if line.distance(point) > buffer:
+        raise ValueError(f"{location['id']}: filter coordinates lie outside the selected-line buffer.")
+    screen_top, screen_bottom = finite_number(obs.screen_top), finite_number(obs.screen_bottom)
+    warnings = []
+    if screen_top is None or screen_bottom is None or screen_bottom >= screen_top:
+        screen_top = screen_bottom = None
+        warnings.append("Valid screen elevations unavailable; median cannot be plotted at the filter or used in flow comparisons.")
+    if obs.empty:
+        data = pd.DataFrame(columns=["values", "qualifier"], index=pd.DatetimeIndex([], tz="UTC"))
+    else:
+        if "values" not in obs or not isinstance(obs.index, pd.DatetimeIndex):
+            raise ValueError(f"{location['id']}: expected time-indexed BRO head values.")
+        data = pd.DataFrame(obs).copy()
+        data.index = pd.to_datetime(data.index, utc=True)
+        if data.index.hasnans:
+            raise ValueError(f"{location['id']}: invalid measurement timestamps.")
+        if not data.index.is_monotonic_increasing:
+            warnings.append("Source timestamps were non-monotonic; measurements are exported in chronological order.")
+        if "qualifier" not in data:
+            data["qualifier"] = None
+        data = data.loc[(data.index >= START) & (data.index <= now)].sort_index(kind="stable")
+    numeric = pd.to_numeric(data["values"], errors="raise")
+    finite = np.isfinite(numeric.to_numpy(dtype=float))
+    rejected = data["qualifier"].fillna("").astype(str).str.strip().str.lower().eq("afgekeurd").to_numpy()
+    used = finite & ~rejected
+    valid = pd.Series(numeric.to_numpy(dtype=float)[used], index=data.index[used])
+    duplicate_count = int(data.index.duplicated().sum())
+    if duplicate_count:
+        warnings.append(f"{duplicate_count} duplicate timestamps retained; the median is observation-weighted.")
+    if int(rejected.sum()):
+        warnings.append(f"{int(rejected.sum())} BRO-rejected values retained in the export but excluded from the median.")
+    if not valid.empty and not data.loc[used, "qualifier"].eq("goedgekeurd").all():
+        warnings.append("The median includes finite values without an approved qualifier; inspect the quality counts.")
+    if valid.empty:
+        warnings.append("No finite, non-rejected head measurements remain in 2000-present.")
+    if location["under_review"]:
+        warnings.append("BRO has marked this well or dossier under review.")
+    monthly = valid.groupby(valid.index.strftime("%Y-%m")).median()
+    longitude, latitude = TO_WGS.transform(x, y)
+    return {
+        **location, "x_rd": x, "y_rd": y, "longitude": longitude, "latitude": latitude,
+        "distance_m": float(line.project(point)), "offset_m": float(line.distance(point)),
+        "unit": "m NAP", "vertical_datum": "NAP", "screen_top_m_nap": screen_top,
+        "screen_bottom_m_nap": screen_bottom,
+        "screen_mid_m_nap": (screen_top + screen_bottom) / 2 if screen_top is not None else None,
+        "ground_level_m_nap": finite_number(obs.ground_level), "tube_top_m_nap": finite_number(obs.tube_top),
+        "median_m_nap": float(valid.median()) if not valid.empty else None,
+        "count": int(used.sum()), "downloaded_count": len(data), "missing_count": int((~finite).sum()),
+        "rejected_count": int(rejected.sum()), "duplicate_timestamps": duplicate_count,
+        "qualifier_counts": {str(key): int(value) for key, value in data["qualifier"].fillna("unknown").value_counts().items()},
+        "first_measurement": valid.index.min().isoformat() if not valid.empty else None,
+        "last_measurement": valid.index.max().isoformat() if not valid.empty else None,
+        "monthly_medians": {str(key): float(value) for key, value in monthly.items()},
+        "measurements": [
+            {"timestamp": stamp.isoformat(), "value_m_nap": finite_number(value),
+             "qualifier": str(qualifier) if pd.notna(qualifier) else None, "used_for_median": bool(include)}
+            for stamp, value, qualifier, include in zip(data.index, numeric, data["qualifier"], used)
+        ],
+        "warnings": warnings,
+    }
+
+
+def flow_patterns(filters: list[dict]) -> dict:
+    usable = [record for record in filters if record["median_m_nap"] is not None and record["screen_mid_m_nap"] is not None]
+    lateral, vertical = [], []
+
+    def compare(a: dict, b: dict, separation: float, kind: str) -> dict | None:
+        common = sorted(set(a["monthly_medians"]) & set(b["monthly_medians"]))
+        if len(common) < 3:
+            return None
+        delta = float(np.median([a["monthly_medians"][month] - b["monthly_medians"][month] for month in common]))
+        if abs(delta) < .05:
+            direction = "unresolved"
+        elif kind == "lateral":
+            direction = "towards B" if delta > 0 else "towards A"
+        else:
+            direction = "downward" if delta > 0 else "upward"
+        return {
+            "from_filter": a["id"], "to_filter": b["id"], "direction": direction,
+            "head_difference_m": delta, "gradient": delta / separation, "separation_m": separation,
+            "common_months": len(common), "first_common_month": common[0], "last_common_month": common[-1],
+        }
+
+    ordered = sorted(usable, key=lambda record: record["distance_m"])
+    for index, a in enumerate(ordered):
+        for b in ordered[index + 1:]:
+            separation = b["distance_m"] - a["distance_m"]
+            if a["well_id"] == b["well_id"] or separation < 100:
+                continue
+            if min(a["screen_top_m_nap"], b["screen_top_m_nap"]) <= max(a["screen_bottom_m_nap"], b["screen_bottom_m_nap"]):
+                continue
+            comparison = compare(a, b, separation, "lateral")
+            if comparison is not None:
+                lateral.append(comparison)
+                break
+    for well in sorted({record["well_id"] for record in usable}):
+        screens = sorted([record for record in usable if record["well_id"] == well], key=lambda record: -record["screen_mid_m_nap"])
+        for shallow, deep in zip(screens, screens[1:]):
+            if shallow["screen_bottom_m_nap"] < deep["screen_top_m_nap"]:
+                continue
+            comparison = compare(shallow, deep, shallow["screen_mid_m_nap"] - deep["screen_mid_m_nap"], "vertical")
+            if comparison is not None:
+                vertical.append(comparison)
+    paragraphs = [
+        f"{len(filters)} filters retrieved; {sum(record['median_m_nap'] is not None for record in filters)} have usable "
+        "2000-present heads. Medians are calculated independently per filter, not interpolated between wells."
+    ]
+    for label, comparisons in [("Lateral", lateral), ("Vertical", vertical)]:
+        if not comparisons:
+            paragraphs.append(f"{label} flow tendency cannot be resolved: insufficient comparable screens or fewer than three common measurement months.")
+        else:
+            counts = {direction: sum(pair["direction"] == direction for pair in comparisons) for direction in sorted({pair["direction"] for pair in comparisons})}
+            paragraphs.append(f"{label} hydraulic-head tendencies: " + ", ".join(f"{count} comparison(s) {direction}" for direction, count in counts.items()) + ".")
+    return {
+        "summary": paragraphs, "lateral": lateral, "vertical": vertical,
+        "warnings": [
+            "These are potential flow tendencies from head differences, not measured fluxes or a regional flow-vector estimate.",
+            "Comparisons use the median difference of monthly medians over at least three common months. "
+            "Differences below 0.05 m are labelled unresolved (a display threshold, not an instrument accuracy).",
+            "Lateral comparisons use the nearest eligible subsequent filter with overlapping screen elevations "
+            "and at least 100 m projected separation. Vertical comparisons use adjacent non-overlapping screens in the same well.",
+            "Overlapping screen elevations do not prove hydraulic connection. Aquitards, pumping, seasonal sampling, "
+            "unequal coverage and salinity/density differences can alter the interpretation; heads are not density-corrected.",
+        ],
+    }
+
+
+def retrieve_heads(payload: dict) -> dict:
+    line, options = validate_request(payload)
+    buffer = payload.get("buffer_m", 250)
+    if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not np.isfinite(buffer) or not 25 <= buffer <= 500:
+        raise ValueError("Head search buffer must be between 25 and 500 metres.")
+    xmin, ymin, xmax, ymax = line.bounds
+    bbox = (xmin - buffer, ymin - buffer, xmax + buffer, ymax + buffer)
+    inventory = search_recent_locations(bbox, line, buffer)
+    now = pd.Timestamp.now(tz="UTC")
+    records, failures = [], list(inventory["failures"])
+    for location in inventory["locations"]:
+        # Check the true corridor again before any observation download.
+        if line.distance(Point(location["x_rd"], location["y_rd"])) > buffer:
+            raise ValueError("Groundwater inventory returned a location outside the selected-line buffer.")
+        try:
+            record, retrieved, generation = head_cache.load("head-series", location["id"])
+            cached = record is not None
+            if record is None:
+                obs = hpd.GroundwaterObs.from_bro(
+                    location["well_id"], tube_nr=location["tube_nr"], tmin=START,
+                    tmax=now + timedelta(days=1), crs=28992,
+                    to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
+                )
+                record = normalize_head(obs, location, line, buffer, now)
+                retrieved = now.isoformat()
+                record["retrieved_at"] = retrieved
+                head_cache.store("head-series", location["id"], record, retrieved, generation)
+            if not isinstance(record, dict):
+                raise ValueError("Invalid cached head series. Refresh the BRO head cache.")
+            point = Point(record["x_rd"], record["y_rd"])
+            if record["id"] != location["id"] or record["well_id"] != location["well_id"] or record["tube_nr"] != location["tube_nr"] or record["unit"] != "m NAP":
+                raise ValueError("Cached head series identity/units do not match the requested filter. Refresh the BRO head cache.")
+            if not np.isfinite([point.x, point.y]).all() or line.distance(point) > buffer:
+                raise ValueError("Cached filter coordinates lie outside the selected-line buffer.")
+            records.append({
+                **record, "distance_m": float(line.project(point)), "offset_m": float(line.distance(point)),
+                "retrieved_at": retrieved, "from_cache": cached,
+            })
+        except Exception as error:
+            LOGGER.exception("BRO head retrieval failed for %s", location["id"])
+            failures.append({"id": location["id"], "error": f"{type(error).__name__}: {error}"})
+    records.sort(key=lambda record: (record["distance_m"], record["tube_nr"]))
+    return {
+        "status": "partial" if records and failures else "error" if failures else "ok",
+        "source": GM, "created": now.isoformat(), "period_start": START.isoformat(), "period_end": now.isoformat(),
+        "crs": "EPSG:28992", "unit": "m NAP", "timezone": "UTC",
+        "coordinates_wgs84": payload["coordinates"], "coordinates_rd": list(map(list, line.coords)),
+        "map_trace": map_trace(line), "length_m": line.length, "buffer_m": buffer, **options,
+        "filters": records, "failures": failures, "flow": flow_patterns(records),
+        "warnings": [
+            "Only recent BRO measurements for filters within the true selected-line buffer are requested.",
+            "Per-filter medians use all finite 2000-present observations except qualifier afgekeurd; "
+            "other qualifiers and duplicate timestamps are retained and counted. No outlier removal, gap filling or resampling is applied.",
+            "Screen positions and elevations use BRO metadata as retrieved for the cached download; "
+            "historical or subsequent changes to a screen or reference level are not reconstructed.",
+            "Downloaded heads are cached on disk indefinitely until manually refreshed. Per-filter retrieved_at "
+            "is the original download cutoff; period_end is the requested period, not proof cached data are current.",
+        ],
+    }

@@ -1,0 +1,927 @@
+# Hydrogeological system analysis
+
+**Hydrogeology explorer** for the Duin- en Bollenstreek.
+
+From the repository root, using a Python environment with the scientific dependencies:
+
+```powershell
+python src\1-prepare\analysis_geology\webapp.py
+```
+
+Open <http://127.0.0.1:8765>. Use `--port 8766` if the default port is occupied.
+The server binds only to localhost. Stop it with Ctrl+C.
+
+The environment verified during development is:
+
+```powershell
+& C:\code\other-project\.pixi\envs\default\python.exe src\1-prepare\analysis_geology\webapp.py
+```
+
+The VS Code selected interpreter may differ from the shell environment. To create
+a separate environment if necessary (no packages are installed by the application):
+
+```powershell
+uv venv .venv-geology --python 3.13
+uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analysis_geology\requirements.txt
+& .venv-geology\Scripts\python.exe src\1-prepare\analysis_geology\webapp.py
+```
+
+## Use
+
+1. Click the map to add two or more vertices, from A to B. Undo or clear to redraw.
+   The example button draws a line around the current map centre, initially
+   RD 92841, 475148.
+2. Select the elevation window in **metres NAP, positive upward**, not depth
+   below ground. Defaults are +20 to -150 m NAP.
+3. BRO borehole locations and groundwater well locations are searched for the
+   visible map extent in the background and refresh when you pan or zoom,
+   ready to display instantly. This location-only search includes records
+   under review; it does not download lithology. The map opens with
+   **BRO borehole locations**, **Groundwater heads (2000-present)** and
+   **Salinity measurement locations** all unchecked in the layer control;
+   tick a box to show that layer's already-loaded markers.
+4. Click **Show hydrogeology along line**. Geological models, local salinity
+   data and near-line head measurements from 2000 onward load as independent
+   background jobs. Online sources may
+   take a few minutes; status messages show whether a job is queued or running.
+5. Inspect the interpretation and **Hydrogeological cross-section**. It uses one
+   distance/elevation axis, drawing REGIS first (background), GeoTOP next, and
+   available observed borehole columns last (foreground). Switch between
+   lithology, stratigraphy and **Groundwater salinity (chloride)**; hover for
+   source, unit and elevation details. REGIS layer tooltips also show the
+   calculated transmissivity (aquifers) or resistance (aquitards) at that
+   position, clipped to the selected elevation window; a missing kh/kv value
+   at that position is reported as not calculated rather than guessed or
+   substituted from the layer average. GeoTOP voxel tooltips likewise show, on
+   a new line, the underlying REGIS layer(s) overlapping that voxel's own
+   elevation and their transmissivity/resistance there (not necessarily the
+   same boundaries as the voxel, since the two models sample independently).
+   Only REGIS units with an actually calculable transmissivity or resistance
+   are cross-referenced this way; unclassified complex units without a
+   calculable value (e.g. "mv", "hlc") are excluded from the GeoTOP tooltip,
+   though they are still shown normally in the main REGIS layer tooltip. A
+   voxel with no calculable REGIS unit states this explicitly.
+   Salinity mode replaces the geology/head
+   overlays, rather than adding a second cross-section.
+   Use **Zoom in**, **Zoom out**, or the mouse wheel to zoom around the pointer,
+   and drag with either the left or right mouse button to pan; release to
+   update the view. The browser context menu is suppressed over the section
+   so right-button dragging is uninterrupted. **Reset section view** restores the full extent.
+   Distance/elevation ticks update with the zoom; source cells are clipped to
+   the visible plot, without resampling data or changing the interpretation.
+   Moving over the plot shows a crosshair and a linked red location on both the
+   main map and the miniature **Profile location** map beside the section;
+   the high-contrast crosshair remains at the last inspected position when
+   leaving the plot, so the map can be inspected. Resetting/changing the section
+   clears it. It represents the line position
+   (not a borehole's off-line location). Map positions use a 25 m RD chainage
+   trace, including every bend, transformed to WGS84 and interpolated between
+   trace points. Drawing a new line or changing elevations resets the zoom.
+   In lithology mode, GeoTOP cell tooltips include both the lithology and the
+   stratigraphic code/unit name. Missing stratigraphy is explicitly unavailable;
+   unknown codes are retained as untranslated rather than guessed.
+6. Expand source/limitations panels. Download the complete JSON result to retain
+   coordinates, timestamps, model versions, variable names, original codes,
+   geometry, hydraulic units, summaries and warnings.
+   The geology discussion includes **Depositional age and environment** for
+   units intersecting the loaded line/elevation window (not the zoomed viewport).
+   This is an offline, paraphrased regional synthesis of the supplied
+   Weerts et al. (2000), *De lithostratigrafische indeling van Nederland -
+   Formaties uit het Tertiair en Kwartair*, TNO NITG 00-95-A: formation descriptions,
+   Appendix B (Kreftenheye), Appendix C (environments), Appendix D (relative
+   succession), and the explicitly historical Table A.7 (age correlations).
+   Each entry cites its source location, including PDF page numbers where used.
+   Ages are broad formation/stage context, not measured dates of model cells.
+   Rounded numerical ranges translate conventional time-scale context; they
+   are not numerical bounds reported by the source. `ky BP` means thousand
+   years before 1950; `Ma BP` means million years before 1950.
+   Coastal dunes and beaches are distinguished from the broader marine/coastal
+   Naaldwijk formation where a Schoorl or Zandvoort member code is available.
+   The 2000 report predates some current nomenclature: Boxtel, Woudenberg,
+   unresolved composite and unknown units explicitly remain unassigned rather
+   than being silently equated to historical formations. Marine deposition
+   does not establish present-day groundwater salinity.
+   Context is assembled after loading model results, so existing persistent
+   section caches also gain it on a new analysis without model reads or cache
+   refresh. It is included as `deposition` in the section JSON. The PDF is not
+   served, copied into the repository or read on each request; no additional
+   online lookup or dependency is required.
+7. Set the **Observation distance from line** (25-500 m, default 250 m). Purple
+   (BHR-G) and orange (BHR-GT) markers show all locations in the visible map
+   extent. Click a marker within the selected-line buffer to request its
+   lithology; locations outside the buffer remain mapped but cannot trigger a
+   log request. Under-review locations have an amber outline and caution.
+   The combined section shows loaded boreholes; click a column or use the
+   selector for the full depth log and original lithological interval table.
+   **Reload boreholes** refreshes the current extent, and
+   **Zoom to boreholes** fits those visible locations and the line. The map
+   layer control toggles borehole locations and starts unchecked.
+   **Download borelogs (JSON)** saves
+   only the locations and lithology logs that have been loaded. Button
+   descriptions are available as mouseover tooltips to keep the sidebar compact.
+8. Blue map markers show groundwater wells whose filters have BRO dossier
+   coverage overlapping 2000-present; enable **Groundwater heads (2000-present)**
+   in the map layer control to show them (unchecked by default). A well popup
+   lists each filter separately.
+   The map search reads only metadata, never head series for distant filters.
+   **Load heads** retrieves recent measurements independently
+   of the models, using the same observation buffer. It searches the entire
+   line corridor even if part of the line is outside the visible map.
+9. In the section, a blue bar shows the physical screen interval; a coloured
+   point at the screen midpoint is labelled with the median head. An open
+   diamond marks the median head elevation, connected to the screen by a
+   dashed line. Screen elevation and head elevation are different quantities.
+   Zoom the section to inspect shallow filters. Missing screen elevations
+   prevent plotting but do not discard an otherwise valid head median.
+10. Inspect **Groundwater flow patterns -- measured heads**, its station/filter
+    table, quality counts, actual time coverage and screen-aware comparisons.
+    **Download heads (JSON)** exports metadata, individual recent measurements
+    with qualifiers, inclusion flags, medians, warnings and flow comparisons.
+11. Select **Groundwater salinity (chloride)** in the section's **Colour by**
+    dropdown. **Salinity view** defaults to **p50 + p25/p50/p75 uncertainty
+    overlay**; individual p25, p50 and p75 colour views are also available.
+    In combined view, choose the **Uncertainty threshold**: 1 g/L
+    (brackish/saline), 5 g/L, or 0.15 g/L (fresh/brackish). Circles are
+    groundwater analyses; diamonds are geophysical chloride estimates, using
+    the same colour bins. Valid source screen intervals appear as vertical
+    bars. Hover for p25/p50/p75 model values or observation typecode, chloride,
+    dates and off-line distance. The shared zoom, pan and linked map cursor
+    continue to work and are retained when changing colour mode.
+    Percentile/threshold changes reuse loaded data without new source requests.
+12. **Load salinity** works independently of geology and
+    head retrieval. Selecting salinity mode also loads it if necessary.
+    **Groundwater salinity -- NHI fresh-salt** summarizes the visible elevation
+    window's full transect (not the current zoom), shows source warnings and
+    offers a table and **Download salinity (JSON)**. Salinity observations use
+    the same 25-500 m observation buffer; they are not restricted to 2000-present.
+13. In the overview map's layer control, enable **Salinity measurement
+    locations** to browse the full visible extent without drawing a line.
+    Pink sites contain groundwater analyses (ANA), brown sites geophysical
+    estimates, and purple sites both methods. These three symbols are always
+    included in the legend directly below the overview map. Depth/method records sharing
+    the same site name and RD coordinates are grouped into one marker.
+    Popups show source typecodes, record counts and available elevation range.
+    They intentionally do not claim a current salinity value.
+    Panning/zooming refreshes locations in the background independently of BRO
+    inventories or transect analyses; disabling the layer stops new lookups.
+    **Reload visible salinity locations** in the source-details panel retries
+    the current viewport. This layer is off by default and loads only local
+    GeoPackage metadata, never the chloride NetCDF or concentration fields.
+    Source dates, depths and off-line locations are not filtered by the
+    cross-section settings.
+14. Select **LHM fresh-salt model (2020)** in the section's **Colour by**
+    dropdown, or use **Load LHM model**; it also loads automatically in the
+    background once geology and salinity are ready (see Automatic background
+    loading below), so it is often already available when you switch to it.
+    It samples the local 2020 LHM4.1-ZZ
+    fresh-salt model run (head, freshwater-equivalent head, chloride and face
+    fluxes, all iMOD IDF rasters) along the drawn line, using `imod-python`
+    for every IDF read and the along-line sampling (`imod.idf.open`,
+    `imod.select.cross_section_linestring`). Choose **LHM colour by**
+    (chloride, freshwater head or head); hover a cell for all three values and
+    its layer's top/bottom. Thin grey **streamlines** show flow direction from
+    a stream-function contouring of the projected horizontal flux (Olsthoorn's
+    method, the same approach as `imod.visualize.streamfunction`); they are a
+    qualitative flow-direction visualisation, not particle travel time, and do
+    not represent flow perpendicular to the line. Toggle them off with
+    **Show streamlines**. Where BRO heads are also loaded, a hollow triangle
+    at each screen compares its median head with the nearest LHM layer's head
+    at that position; the comparison table lists the difference per well/filter.
+    Only the 2020 timestep is available; other sea-level scenarios/timesteps
+    from the same archived LHM run are out of scope. Layer top/bottom values
+    at or above 90 m NAP are the model's own placeholder for an
+    inactive/pinched-out layer at that position and are excluded, not
+    interpreted as real elevations. **Download LHM section (JSON)** exports
+    the sampled layers, streamlines and warnings.
+
+Lines must be 100 m to 20 km, with at most 30 vertices and a bounding box below
+100 km2. Sampling is equally spaced at approximately 100 m, including endpoints.
+Changing the line or elevation
+window clears loaded lithology logs; the map locations remain visible, and the
+line corridor is recalculated. Changing the buffer recalculates which locations
+can load lithology and clears outdated head series. Changing the line also
+clears head series and the flow summary; changing only the elevation window
+retains heads and adjusts their plot clipping.
+Changing the line, observation buffer or elevation window invalidates salinity
+data; reload it to sample the new selection. Changing the line or elevation
+window also invalidates the loaded LHM section.
+
+## Responsive map and background requests
+
+The map is initialized from coordinates embedded in the page, without waiting
+for an API/configuration request or any geological or groundwater lookup.
+Leaflet assets and basemap tiles still require internet.
+
+After map initialization, borehole and groundwater metadata searches run
+independently in the background. You can draw, pan, zoom and request a section
+while location inventories are loading. Results are applied only to the
+selection that requested them; repeated map movements coalesce into the latest
+pending extent. Head-location metadata is reused when only the line changes.
+Successful well-location and complete availability metadata are cached on disk,
+as are downloaded head series, **until manually refreshed**. Panning across
+overlapping areas and restarting the server reuse them without contacting BRO.
+New areas/filters still need BRO lookups and may be slow, especially during
+rate limiting; concurrency is not increased. Failed lookups are not cached.
+Head markers use the existing Canvas renderer, one marker per well, and build
+popup/tooltip DOM only when opened rather than for every marker up front.
+
+### Automatic background loading
+
+Once a line has two or more vertices, the tool progressively loads whatever it
+still needs without requiring any button press, resuming automatically each
+time a step finishes and whenever nothing else currently has exclusive control
+(no explicit action, such as **Analyze**, is in progress). It works through,
+in priority order, one request at a time: geology (GeoTOP/REGIS section),
+salinity, the LHM fresh-salt model, then individual borehole lithology logs
+within the observation buffer, and finally groundwater head measurements.
+Borehole and head **locations** across the visible map extent load
+independently of this sequence, as described above. Explicit buttons
+(**Analyze**, **Load heads**, **Load salinity near cross-section**, **Load LHM
+model**, lithology-log markers) remain available for an immediate, independent
+reload of any single resource and are de-duplicated against an equivalent
+background request already in flight, never issuing a second one. Changing
+the line, elevation window or observation buffer resets and restarts the
+sequence for the parts it invalidates; a resource that fails to load
+automatically is not retried automatically again for the same selection, but
+can always be retried with its explicit button.
+
+None of these load buttons, **Analyze**, or the line-editing controls (**Undo**,
+**Clear**, the elevation window, the observation buffer) are disabled while a
+background or another explicit load is in progress, so you can press a button
+to jump ahead of the queue (for example, forcing **Load LHM model** before
+geology/salinity would otherwise reach it) or keep adjusting the line while
+waiting, instead of the whole interface greying out until every resource has
+loaded. Only cache-refresh actions (**Refresh head/geology/LHM cache**,
+**Load DINOloket reference**) remain mutually exclusive with each other, since
+they discard in-memory state a concurrent load could still be using.
+
+### Persistent borehole/geology cache
+
+Borehole locations, downloaded logs and model sections are cached independently
+of head data in the Git-ignored `.cache\boreholes-geology.sqlite3`.
+They use the same versioned, gzip-compressed JSON/SQLite storage and
+generation-protected writes as the head cache, with **no automatic expiry**.
+
+- BHR-G/BHR-GT location metadata is stored per source type and stable,
+  RD-aligned 5 km tile. Cached tile locations are clipped to the current
+  viewport and reprojected to the current transect; retrieving locations still
+  never downloads logs. Empty successful tile responses can also be reused.
+- On-demand borehole logs are stored by source type and BRO ID, including
+  original lithological intervals, datum, reference elevation, review flags
+  and limitations. Reuse recomputes chainage and true distance for the new line
+  and still rejects boreholes outside its observation buffer.
+- GeoTOP and REGIS results are cached separately by exact WGS84 transect
+  vertices, elevation window, configured model path and (for GeoTOP) configured
+  hydraulic-table paths. Repeating the same request after restart bypasses
+  model file/OPeNDAP reads. Changing the line/window/configured paths needs a
+  new source read; this is a section-result cache, not a national-model copy.
+  One source's failure does not invalidate the other's successful cached result.
+
+Only successful results are cached. Source/cache errors are reported and not
+stored as empty successes. Results retain original `retrieved_at` and
+`from_cache` provenance, shown in location popups, log details and model source
+panels and included in JSON exports. A report's `created` timestamp refers to
+report assembly, not freshness of cached source data.
+
+Use **Refresh geology cache** to clear these entries and current
+geological model/log results and reload visible borehole locations. Then
+reload the section or individual logs to fetch fresh data. Ordinary reloads
+reuse cached entries. This refresh does **not** clear groundwater heads,
+salinity results or source datasets. Similarly, **Refresh head cache**
+does not invalidate geology/boreholes.
+
+Cached local-file contents and remote source changes are intentionally **not**
+detected automatically under the selected manual-refresh policy. Replacing a
+file at the same path or editing a hydraulic lookup table requires refreshing
+the cache to update the same section. Cached results may remain available even
+when their original source is currently inaccessible.
+
+`POST /api/geology-cache/refresh` accepts `{}`, supports
+`Prefer: respond-async`, and enforces the same local-origin policy as other
+POST endpoints.
+
+### Questions about visible data
+
+The **Ask about the visible data** panel provides a question draft field.
+AI-backed answering is deliberately **unavailable until an approved service
+is configured**: **Ask AI (not configured)** is disabled, no chat endpoint is
+called, and questions/data are not transmitted. The draft is browser-only
+and is not persisted on reload. It is not a functioning local question-answer
+engine or a substitute for an AI service.
+
+The agreed future context scope is loaded visible-data summaries and the
+current cross-section extent, not raw measurement series. Provider/model and
+authentication configuration have been deferred; there are no credentials,
+provider defaults or success-shaped placeholder answers.
+
+### Persistent BRO head cache and refreshing
+
+The cache is the Git-ignored SQLite file `.cache\bro-heads.sqlite3` in the
+repository root. It stores versioned gzip-compressed JSON, not Python pickles:
+
+- GMW location metadata in stable, RD-aligned 5 km tiles. Results are clipped
+  to the requested map extent or true line corridor before availability checks.
+- Complete per-well recent-dossier metadata, including successfully checked
+  wells with no recent filters. Partial/error responses are not stored.
+- Each successfully normalized 2000-present well/filter head series, including
+  timestamps, qualifiers, original screen/reference metadata, quality counts,
+  median, monthly medians and original download cutoff.
+
+There is **no time-based expiry**. A previously checked empty well, a new well
+in a cached tile, changed screen/review metadata and new observations at a
+cached filter will not be discovered until you refresh. Moving to a new line
+reuses the per-filter download but recomputes distance/offset and flow
+comparisons for that line; it never reuses the old transect projection.
+Original `location_retrieved_at`, `metadata_retrieved_at` and head-series
+`retrieved_at` are preserved in exports. `from_cache` identifies a reused
+series. The report's creation/requested-period timestamps do not mean old
+cached measurements have been refreshed.
+
+Use **Refresh head cache** to invalidate all cached groundwater locations,
+availability and head downloads (not salinity/geology/borehole data). It also
+clears the in-memory metadata caches and current head results, and queues a
+new visible-location search. Then use **Load heads** to
+download updated series. Ordinary reload/location/analysis controls reuse the
+cache; only the refresh button explicitly invalidates it. Cache errors are
+logged/reported instead of silently falling back to apparently fresh data.
+SQLite transactions protect concurrent writes; a generation token prevents
+an already-running download from restoring an entry invalidated by refresh.
+
+### DINOloket stratigraphic reference (depositional age and environment)
+
+The sidebar's **Load DINOloket reference** button fetches and persists
+formation-level descriptions from the live, officially maintained
+[DINOloket stratigraphic nomenclator](https://www.dinoloket.nl/stratigrafische-nomenclator)
+(Boven-Noordzee Groep: the Cenozoic succession covered by GeoTOP/REGIS). This
+is the **only** network entry point for this data; ordinary section analysis
+never fetches it and only reads the persisted cache. The cache is the
+Git-ignored SQLite file `.cache\dino-nomenclator.sqlite3`, kept **indefinitely**
+until you click the button again to refresh it (about 40 pages, one request
+each, a few tens of seconds).
+
+Once loaded, the **Depositional age and environment** panel in the
+interpretation lists every GeoTOP/REGIS unit intersecting the current line and
+elevation window, each with:
+
+- DINOloket's own age statement (e.g. "Eemien.") plus, for well-established
+  Quaternary/Neogene stage names only, a supplementary rounded ka BP/Ma BP
+  range in parentheses. This range is **not** a numerical bound stated by
+  DINOloket itself and is omitted for stage names not confidently translated.
+- DINOloket's own depositional-environment description, in Dutch as published.
+- A link to the formation's DINOloket page and, where available, its
+  previously used (historical) names, directly from the nomenclator's own
+  "Vorige benaming(en)" field.
+
+Composite REGIS codes that combine multiple DINOloket formations (e.g.
+Peize-Waalre) are shown as the combination of their constituent formations,
+each labelled separately; a constituent missing from the cache is reported as
+explicitly unresolved rather than guessed. Coastal dune and beach members of
+the Naaldwijk Formation (not distinguished on DINOloket's formation page) use
+a manually identified environment override while still inheriting the
+formation's own age. If the reference has not been loaded yet, the panel
+explains this instead of fabricating ages or environments.
+
+`POST /api/nomenclator/refresh` accepts `{}`, supports
+`Prefer: respond-async`, and enforces the same local-origin policy as other
+POST endpoints; it is independent of the head and geology/borehole caches.
+
+`POST /api/head-cache/refresh` accepts `{}`, enforces the same local-origin
+policy as other POST endpoints and supports `Prefer: respond-async`.
+
+The viewer sends `Prefer: respond-async` on data POST requests. The server
+immediately returns HTTP 202 and a job ID; the client polls
+`GET /api/jobs/{job_id}` for results, so slow internet lookups do not keep a
+single HTTP request open. Each browser HTTP call has a 30-second timeout;
+background jobs may run longer, with queued/running and elapsed-time updates.
+HTTP and source errors are displayed, not substituted with empty success.
+The local server allows four background workers and up to sixteen retained
+jobs; completed jobs expire after five minutes without polling or may be
+evicted to make room. Model reads are serialized to protect their file readers,
+but metadata lookups do not hold the model lock. Local chloride NetCDF reads
+use the same lock as geological model reads, protecting the shared NetCDF
+library from concurrent model access.
+
+## Local NHI groundwater salinity
+
+The application reads these files in place; it does not modify or upload them:
+
+- `C:\data\NHIzoetzout\3dchloride_for_crosssections.nc`
+- `C:\data\NHIzoetzout\xyzv_metingentotaal.gpkg`,
+  layer `xyzv_metingentotaal`.
+
+The NetCDF variable is `3d-chloride`, with dimensions
+`(percentile, layer, y, x)` and source distributions `p25`, `p50`, `p75`.
+Its 250 m horizontal grid is in RD New (EPSG:28992); `z`, `top`, `bottom`
+are nonuniform layer elevations in m NAP, positive upward. These coordinate
+conventions and **mg/L** chloride units were confirmed with the data owner:
+the file itself has no CRS/unit attributes. Values are multiplied by 0.001
+to display **g/L**, matching the GeoPackage's explicit `Cl` / `g/L` fields.
+No electrical-conductivity-to-chloride conversion is performed by the viewer.
+
+Only the line's bounded horizontal subset and layers intersecting the requested
+elevation window are loaded from disk, before nearest-cell section sampling.
+This avoids inadvertently reading the entire 1.7 GB national array during
+vectorized indexing. Samples use the existing approximately 100 m chainage,
+not a claim of 100 m model resolution. Native vertical boundaries are retained,
+with no interpolation in depth or extrapolation outside the source grid.
+Missing/nonfinite and negative concentrations are not drawn.
+
+API choice: installed iMOD Python `1.0.0.post1` exposes
+`imod.select.cross_section_linestring(data, linestring)`, which constructs a
+native cell-intersection section. The viewer already uses an xarray
+`sample_grid` helper on a shared 100 m chainage. Reusing that public xarray
+selection pattern preserves alignment across display modes and avoids a new
+iMOD runtime dependency. A bounded `.isel(...).load()` precedes the shared
+nearest selection, since direct vector selection on this contiguous NetCDF
+can trigger a national-array read. No resampling of percentile distributions
+or vertical layers is required.
+
+The GeoPackage spatial index preselects the line bounding box plus buffer;
+the true RD point-to-polyline distance, including endpoints, decides inclusion.
+Coordinates must agree with the EPSG:28992 point geometry. Only records in the
+elevation window (or with screens overlapping it) are included.
+
+- `ANA`: laboratory/groundwater analysis, using source `median_val`.
+- `AEM`, `BL`, `ECPT`, `SF`, `TEC`, `VES`: geophysical chloride estimates, using
+  source `value`. Source typecodes are retained rather than merging their
+  different methods.
+- Only `parameter == "Cl"` and `unit == "g/L"` are accepted. Invalid values,
+  unsupported codes and inconsistent coordinates are excluded with counts
+  and explicit reasons. Missing/inconsistent screen intervals retain a valid
+  point at source `z`, with a warning.
+- Source feature IDs, dates, counts, source value field, screen elevations,
+  projected chainage, off-line distance and warnings are included in export.
+  Historical observations are intentionally included; the dataset is not a
+  current-time salinity survey. Dense geophysical profiles are preserved as
+  individual records, not averaged or interpolated a second time.
+
+Colour bins are `<0.15`, `0.15-0.3`, `0.3-1`, `1-3`, `3-10`, `>=10` g/L chloride.
+The summary groups these as fresh `<0.15`, brackish `0.15-1`, saline `>=1` g/L
+and weights model coverage by sampled cross-sectional area, using clipped
+layer thickness and chainage cell widths, not simply the number of cells.
+No-data area is excluded from that denominator. These are display classes,
+not drinking-water standards or total dissolved salinity. Source percentiles
+are available on hover/export, not presented as measurement error bars.
+Analyses and geophysics may have informed the interpolation, so agreement is
+not independent validation. No temporal trend, unique fresh-salt interface,
+current intrusion or density-corrected flow is inferred.
+
+### Reading the percentile uncertainty overlay
+
+The combined view keeps **p50 concentration colours** as the background and
+overlays the chosen threshold's three cell-edge boundaries:
+
+- **p25:** teal dashed line.
+- **p50:** black solid line.
+- **p75:** purple dotted line.
+- **Diagonal hatching:** cells where `p25 < threshold <= p75`. Their chloride
+  classification is sensitive to the source percentile choice.
+
+The three line styles share one distance/elevation view, without alpha-blending
+chloride colours into a misleading new concentration. Observations remain on
+top. Coincident boundaries overlap; distinct stroke widths help retain their
+styles. Hover on a cell to inspect all three values and `p75-p25`.
+
+Boundaries are drawn only between adjacent valid, ordered percentile triplets
+whose concentrations lie on opposite sides of the threshold. They are not
+smoothed or interpolated and do not bridge missing cells or vertical gaps.
+No boundary is added at the model/domain edge. Multiple crossings, lenses
+and disconnected bodies are retained, rather than reduced to a single
+"interface". An absent line can mean no threshold crossing, missing data or
+a boundary outside the selected window; it does not mean zero uncertainty.
+
+**Red crosshatching** identifies source cells where `p25 > p50` or `p50 > p75`.
+These values remain unchanged in individual percentile views, tooltips and
+exports: the application does not sort them and pretend they are valid
+percentiles. **Grey dots** identify incomplete triplets. Such cells are excluded
+from threshold boundaries and uncertainty statistics, with counts and warnings.
+All-missing cells retain the plain no-data background.
+
+The **Percentile uncertainty** analysis reports:
+
+- Complete, ordered triplet coverage relative to valid p50 area.
+- Area-weighted mean and cell range of the interquartile spread, `p75-p25`,
+  in g/L.
+- For each of 0.15, 1 and 5 g/L, the comparable area with all three percentiles
+  below, with the interquartile range straddling, or all three at/above the
+  threshold. Each row sums to 100%; exact threshold equality belongs to
+  the at/above side.
+
+These statistics refer to the full requested transect and elevation window,
+not the current plot zoom or selected threshold control. Area weights use
+clipped nonuniform layer thicknesses and chainage cell widths. Missing and
+crossed cells are excluded from the comparable-area denominator. The JSON
+includes the statistics, percentile ranges, coverage, diagnostics and warnings.
+
+If these source labels are calibrated marginal percentiles, p25-p75 represents
+the central 50% concentration range **at a cell**. It is not a 95% confidence
+interval, a temporal range, a simultaneous spatial-probability envelope, or an
+uncertainty in interface depth. Source calibration and spatial dependence are
+not supplied, so area fractions must not be interpreted as intrusion
+probabilities. Historical/sparse observations, geophysical conversion,
+interpolation and 250 m grid support introduce uncertainty beyond the displayed
+spread. Agreement with the plotted source observations is not independent
+validation.
+
+### Uncertainty in the 1 and 5 g/L boundary depth
+
+The analysis separately reports the elevation of the **1 g/L** and **5 g/L**
+threshold in each source percentile, and how far apart these boundaries are
+vertically. Values are **m NAP**, not depth below the local ground surface:
+no ground-surface elevation is supplied for this calculation.
+
+For each sampled column and percentile, the method walks the source layers
+from shallow to deep. A single below-to-at/above threshold transition between
+adjacent, contiguous layers brackets a boundary. Its displayed elevation is
+the shared cell edge, consistent with the plot. The adjacent source layer
+centres supply a separate vertical resolution bracket; no sub-cell vertical
+interpolation or smoothing is applied.
+
+Only columns where all three percentile boundaries are single and bracketed
+are compared. Columns with missing/crossed triplets, internal gaps, multiple
+transitions (lenses or reversals), threshold already exceeded in the uppermost
+valid layer, or threshold not reached in the deepest valid layer are explicitly
+unresolved. Values above/below the selected elevation window are not
+extrapolated. Leading/trailing no-data cells do not establish conditions at
+the land surface or at greater depth. Deepening the window may resolve a
+previously unbracketed boundary or reveal further transitions.
+
+For each threshold the table and discussion give:
+
+- The fraction of transect length with comparable boundaries, using chainage
+  cell widths rather than the number of columns.
+- The p50 boundary-elevation range over that comparable portion.
+- Length-weighted median and min/max vertical separation of the three
+  percentile boundaries: their deepest-to-shallowest elevation difference.
+- The length-weighted median width of the combined source-layer-centre
+  brackets, retaining native vertical grid limitations.
+- Unresolved reasons/counts, counted separately per percentile and column.
+  Complete per-column boundaries, brackets and status are exported under
+  `uncertainty.boundary_depths`.
+
+This expresses **boundary-depth sensitivity to the percentile concentration
+fields**, not p25/p75 quantiles of interface depth or a statistical confidence
+interval. Marginal concentration percentiles cannot be converted into a
+calibrated depth probability distribution without spatial/depth dependence
+information. A zero percentile separation can simply mean all fields cross
+within the same thick layer: the source-grid bracket can still be wide.
+Multiple crossings may make a unique interface inappropriate, and comparable
+columns can be a selected subset; always read the reported coverage.
+
+`POST /api/salinity` accepts the standard `coordinates`, `top`, `bottom`,
+`buffer_m` payload and supports `Prefer: respond-async`. Model and observation
+failures are logged and reported separately; one missing source does not hide
+the other.
+
+`POST /api/salinity-locations` accepts geographic `bounds` (`west`, `south`,
+`east`, `north`) and supports the same background protocol. It uses the
+GeoPackage spatial index, clips results to the actual geographic viewport,
+validates CRS/coordinate/method/parameter metadata and groups site records.
+Only site coordinates, method codes and source elevations are read; invalid
+location records are excluded with explicit counts/reasons. No observation
+buffer or elevation-window restriction is applied. Cached locations are reused
+for unchanged bounds; manual reload clears that cache. Stale results cannot
+replace a changed viewport or disabled-layer status, and errors appear beside
+the map without blocking other sources.
+
+## LHM fresh-salt model (2020)
+
+Source data is the LHM4.1-ZZ transient fresh-salt model run, provided locally
+as iMOD IDF rasters plus a layer-geometry NetCDF, all on the national 250 m
+RD grid:
+
+- `C:\data\NHIzoetzout\LHMzz\head\`, `head_fresh\`, `conc\`: per-layer
+  (1-39) head, freshwater-equivalent head and chloride concentration IDFs for
+  the 2020-01-01 timestep.
+- `C:\data\NHIzoetzout\LHMzz\bdgfrf\`, `bdgfff\`, `bdgflf\`: per-layer face
+  fluxes (x, y and vertical), used to derive streamlines.
+- `C:\data\NHIzoetzout\LHMzz\top_bot.nc`: each layer's top/bottom elevation
+  (m NAP), spatially varying; layer values at or above 90 m NAP are this
+  model's own placeholder for an inactive/pinched-out layer at that position
+  and are treated as missing, never interpreted as a real elevation.
+
+Only the 2020 timestep is used; this archived project contains other
+sea-level scenarios/timesteps that are explicitly out of scope here. Override
+the data/geometry paths before launching:
+
+```powershell
+$env:LHM_DIR = "C:\models\LHMzz"
+$env:LHM_TOPBOT_PATH = "C:\models\LHMzz\top_bot.nc"
+```
+
+All IDF reading and along-line sampling uses `imod-python`
+(`imod.idf.open`, `imod.select.cross_section_linestring`), rather than a
+custom reader, per explicit choice. A plain `import imod` is itself slow
+(commonly tens of seconds, since it eagerly imports `numba`/`pyvista`-backed
+submodules); it is therefore imported lazily on first LHM request, not at
+server startup, so it never delays unrelated requests. Streamlines use
+`imod.evaluate.streamfunction_linestring` (the stream-function/contouring
+method from Olsthoorn, the same approach `imod.visualize.streamfunction`
+uses for plotting): the projected horizontal flux is accumulated into a
+stream function along the line, which is then contoured at evenly spaced
+levels. Contour coordinates in fractional (position, layer-index) space are
+mapped to actual (distance, elevation) by linearly interpolating between
+adjacent layer-centre elevations at that position; a contour segment that
+would cross an inactive/missing layer or leave the requested elevation
+window is cut there rather than extrapolated. This is a qualitative
+flow-direction visualisation, not a particle-tracking travel-time estimate,
+and it does not represent flow perpendicular to the line.
+
+Results are cached per exact line/elevation window in the Git-ignored SQLite
+file `.cache\lhm-model.sqlite3`, kept indefinitely until **Refresh LHM
+cache** is used (separate from the head, borehole/geology and DINOloket
+caches). Source IDF/NetCDF file changes at the same configured path are not
+detected automatically.
+
+`POST /api/lhm-section` accepts the standard `coordinates`, `top`, `bottom`
+payload and supports `Prefer: respond-async`; it shares the same
+`ANALYSIS_LOCK` as `/api/section` and `/api/salinity`. `POST
+/api/lhm-cache/refresh` accepts `{}` and clears only the LHM cache.
+
+## Sources and offline behaviour
+
+The application first tries:
+
+- GeoTOP: `C:\data\GEOTOP\geotop.nc`
+- REGIS: `C:\data\REGIS\REGIS.nc`
+
+Override these paths before launching:
+
+```powershell
+$env:GEOTOP_PATH = "C:\models\geotop.nc"
+$env:REGIS_PATH = "C:\models\regis.nc"
+python src\1-prepare\analysis_geology\webapp.py
+```
+
+When a file is absent, its source independently falls back to public TNO
+OPeNDAP at `https://dinodata.nl/opendap/GeoTOP/geotop.nc` or
+`https://dinodata.nl/opendap/REGIS/REGIS.nc`. The response reports that fallback.
+An existing but unreadable/incompatible file produces an explicit error rather
+than silently switching models. Source failures are logged and displayed; the
+other model remains usable. No fabricated or demonstration geology is substituted.
+
+The basemap (OpenStreetMap) and Leaflet assets (unpkg.com) need internet, even
+when model files are local. Those services receive normal asset/tile requests;
+public model and BRO services receive the requested selection area. No LLM service or
+API key is used. Drawn lines and interpretations are not uploaded to an AI service.
+BRO location metadata is queried automatically for the visible map extent, or
+refreshed with **Reload boreholes**. Lithological intervals
+are requested only when a marker within the selected-line buffer is opened.
+Geological
+interpretations remain model-only; observations are not automatically used to
+validate them. CPTs, BHR-P and legacy DINO records are not included.
+
+## Groundwater heads and flow interpretation
+
+- Uses BRO GMW characteristics to find monitoring wells and the GMW-relations
+  service to find their GLD dossiers. Dossier metadata is requested with an
+  observation window in the year 9999; BRO returns research dates and flags
+  without measurement points. The response is checked to ensure it contains
+  no observations. Only dossiers whose research period overlaps 2000-present
+  qualify for the map. A registered well or tube alone is not evidence of data.
+  Registered dossiers without research dates are excluded. Other malformed,
+  rejected or incomplete responses are reported explicitly.
+- Dossier period metadata is cached per UTC retrieval date. Map availability
+  describes the declared observation range: gaps and missing/invalid values
+  may still leave no usable data within the requested recent period.
+  Under-review wells/dossiers remain visible with a caution.
+- Before downloading any head series, wells are filtered to the **true RD
+  distance** from the entire selected line, including endpoints. HydroPandas
+  0.20.2's `GroundwaterObs.from_bro` retrieves each selected well/tube with
+  timezone-aware 2000-present bounds, EPSG:28992 coordinates, timezone
+  retention and duplicate removal disabled. Responses are checked for matching
+  well/tube identifiers, coordinates, NAP units and screen elevations.
+- The median is calculated independently per filter from finite measurements
+  between 2000-01-01 UTC and retrieval time. BRO qualifier `afgekeurd` is
+  excluded from the median but retained in exported observations. Other
+  qualifiers, missing values and duplicate timestamps are preserved and
+  counted. Unknown/unapproved qualifiers, duplicates, empty series and missing
+  screens produce warnings. There is no outlier removal, interpolation or gap
+  filling. The displayed median is observation-weighted; dense sampling periods
+  contribute more observations.
+- All heads and screen elevations use metres NAP; timestamps are exported in
+  UTC. Requested and actual coverage, source, retrieval time, quality counts,
+  current screen top/bottom, tube top and ground level accompany the data.
+  Historical screen/reference-level changes are not reconstructed.
+- The flow summary does **not** infer flow by comparing unrelated long-term
+  medians. It compares monthly medians over at least three common measurement
+  months. Lateral comparisons use the nearest eligible subsequent filter with
+  overlapping screen elevations and at least 100 m projected separation.
+  Vertical comparisons use adjacent non-overlapping screens in the same well.
+  Gradients use projected distance along the line or screen-midpoint separation.
+  Differences below 0.05 m are reported as unresolved; this is a display
+  threshold, not a measurement-accuracy claim.
+- Higher head indicates potential flow toward lower head only where hydraulically
+  connected. Screen-depth overlap does not establish a shared aquifer.
+  Pumping, seasonal sampling, unequal coverage, aquitards and salinity/density
+  differences can invalidate simple interpretations. No density correction or
+  flux estimate is applied. Insufficient comparable observations produce an
+  explicit "cannot be resolved" summary.
+
+## Borelogs and corings
+
+- Uses the same BRO characteristics endpoints as GeoST, through a GeoST
+  `BroApi` session, preserving the returned location metadata as well as IDs.
+  Then `geost.bro_api_read` retrieves original lithological descriptions.
+  Geographic BRO standardized locations follow their EPSG latitude/longitude
+  axis order (4258/4326) and are transformed explicitly to RD.
+- No `underReview` filter is applied: **geologisch booronderzoek in onderzoek**
+  is included alongside other BHR-G records. This is a BRO investigation flag,
+  not a separate registration-object type. Flagged map markers have an amber
+  outline and an **in onderzoek** label; their logs show a caution. The original
+  status is preserved as `under_review` (true/false/null when unknown) in locations
+  and logs, including on-demand downloads and JSON exports. It does not imply
+  that a lithological description is available.
+- BRO location searches use the current visible map bounds, split into 5 km
+  tiles to keep individual requests bounded. Locations across the entire extent
+  are mapped, regardless of their distance from the selected line, and records
+  under review are included. An extent requiring more than 64 tiles prompts the
+  user to zoom in.
+- Location searches never download lithological intervals. A marker can request
+  its log only when it falls within the configured distance of a valid selected
+  line. Its response is checked against the true line corridor by the server.
+  Rejected or incomplete service responses are explicit errors, not an empty
+  inventory.
+- Locations are filtered by true distance to the line (including its
+  endpoints). Their section locations use nearest-line chainage; off-line
+  distances are displayed. Logs are not interpolated into continuous layers.
+- GeoST interval `top`/`bottom` values are depths in metres below the reported
+  borehole reference level, positive downward. Original soil descriptions and the
+  `soilNameNEN5104` / `geotechnicalSoilName` classification field are retained.
+- A NAP log is computed only if the original datum is NAP and its reference
+  elevation is finite: elevation = reference elevation - depth. Known inclined
+  logs are excluded from the NAP section. Inclination is not independently
+  verified against survey data, so NAP projection otherwise assumes vertical logs.
+  Unknown/non-NAP references are shown in individual depth logs only.
+- The observed cross-section clips to the chosen NAP window. The selected
+  individual depth log and interval table show the **full retrieved log**.
+  Missing soil descriptions stay unclassified; gaps remain blank; overlapping
+  intervals are preserved with a warning. Invalid depth intervals are excluded
+  with an explicit count. Original numeric depths are retained without rounding
+  in the JSON export.
+- Colours are a display aid based on the final Dutch soil-name term (sand, clay,
+  loam, peat or gravel). They do not convert the observations to GeoTOP classes;
+  mixed/unknown descriptions remain available verbatim in the interval table.
+- Failed searches are not reported as absence of boreholes. Sources are isolated:
+  a failed source/object does not discard successfully retrieved logs from others.
+  The separate source panel distinguishes complete, partial and failed requests.
+
+## Hydraulic estimates
+
+### GeoTOP Holocene cover
+
+GeoTOP's public lithology NetCDF has no conductivity variables. Conductivity is
+looked up by exact stratigraphic code/unit and lithology from the separately
+supplied tables, never guessed from colour:
+
+1. `C:\data\GEOTOP\TNO_2025_R10421_bijlage_B_Kh_Kv_volledig_gecontroleerd.csv`
+   (`kv_m_per_d`, m/day; unit `"NU" + GeoST unit abbreviation`).
+2. `C:\data\GEOTOP\GeoTOP_k_values_2.0.csv`
+   (numeric `unit_nl`, `lithoclass`, `k_vertical`; m/day as confirmed by the user)
+   for combinations absent from the first table.
+
+Override via `GEOTOP_TNO_K_TABLE` / `GEOTOP_K_TABLE`. Files remain external and
+are not copied into the repository. Table read/schema errors appear explicitly
+without discarding the geological section.
+
+Scope follows `TNO-2026-R10421` (*Hydraulische weerstandskaarten van de Holocene
+deklaag in Nederland*, beta, 27 feb 2026) restricted to GeoTOP's own Holocene
+classification (plus its Holocene channel generations); the report's additional
+Pleistocene-age units grouped with the cover for regional mapping (e.g. Beegden/
+Kreftenheye's Laag van Wijchen, Boxtel's Singraven member) are deliberately
+excluded, per the user's narrower scope.
+
+Depth-conditional rows in the TNO table (peat/"veen" rows whose remark reads
+e.g. `"indien diepte >10 m NUNIBA"`) are resolved, not skipped: each voxel's
+depth below an approximate ground surface — the top of the shallowest
+classified GeoTOP voxel at that sampled position, since GeoTOP has no maaiveld
+variable — is compared against the stated threshold, and either the row's own
+`kv_m_per_d` or the named substitute unit's value is used accordingly. Both the
+own-value and substituted-value outcomes appear as separate entries in the
+lookup diagnostics, with a `depth_condition` note. A substitute unit missing
+from the table, or a remark that does not match the documented pattern, remains
+explicitly unresolved rather than guessed.
+
+At each profile sample, the estimate is **c = sum(dz / kv)**, in days, over
+classified Holocene voxels within the selected elevation window. Edge voxels
+are clipped to the window. A total is returned only when all these voxels
+have positive finite kv. Otherwise only the explicitly labelled matched-voxel
+contribution is shown; it is **not the total resistance**. Source table, resolved
+kv, unmatched/depth-conditional combinations and matched thickness are in the
+JSON. The per-position total (`cover_resistance.resistance.samples`) is shown
+both in the cross-section — as a shaded profile strip above the chart — and in
+the GeoTOP voxel mouseover, in addition to the existing aggregate "Cover
+hydraulics" panel. The window may truncate the cover, and nodata deposits are
+not resolved. This is a deterministic model/lookup estimate, not a calibrated
+leakage parameter.
+
+### REGIS II layers
+
+For each sampled layer, calculate **T = kh * b** (m2/day) and **c = b / kv**
+(days) wherever the respective conductivity is available. The layer table shows
+one full-layer estimate per T/c cell, leaving unavailable estimates blank.
+Displayed hydraulic values use three significant digits. The JSON export retains
+unrounded estimates for both:
+
+- full-layer thickness `b = top - bottom`;
+- thickness clipped to the selected elevation window.
+
+Products/ratios are evaluated at each sample **before** calculating medians and
+ranges, not by multiplying/dividing median inputs. Results include valid-sample
+counts and per-sample values. Source `kD` and `c` are retained separately, not
+relabelled as computed values. Conductivities in m/day or m/s are handled
+explicitly; unsupported units produce warnings and block the affected calculation.
+When kh/kv unit metadata is absent or blank, use the user-confirmed **m/d**
+with an explicit source warning. Explicit source units always take precedence.
+Missing/negative values
+are excluded; zero kh gives zero T; zero kv does not produce a finite resistance.
+Do not sum resistances or transmissivities across missing or unverified units.
+The REGIS conductive-unit summary uses positive finite `kh` and does not require
+source `kD` (which can be absent while calculated transmissivity is available).
+When no usable `kh` exists, intersecting layer geometry is still displayed and
+the summary explicitly distinguishes missing hydraulic coverage from no layers.
+The source panel also reports whether each of `kh` and `kv` was loaded, its
+effective units, and valid/total visible layer-position sample counts. A loaded
+variable with no usable samples is distinct from an absent variable. Missing
+unit metadata does not hide raw conductivity values or block T/c calculations:
+the confirmed m/d fallback is recorded as `units_source` in hydraulic coverage,
+alongside the original `source_units`. This fallback applies only to REGIS kh/kv,
+not source kD/c or GeoTOP conductivity tables.
+
+## Interpretation contract
+
+- The shared figure is a visual overlay, not a merged geological model. GeoTOP
+  covers REGIS wherever a GeoTOP class is present; nodata remains transparent.
+  Observed columns cover both models only at their projected positions and
+  reported intervals. Loading models or borelogs in either order redraws the
+  same shared figure; either source can also be viewed alone. Source tables
+  and individual borehole depth logs remain available separately.
+- In **lithology** mode, explicit REGIS `z<number>` units (aquifers) are coloured
+  sand and `k<number>` units (aquitards) clay. This is a simplified display based
+  on REGIS hydrogeological unit coding, not a measured lithological classification
+  or a new estimate of hydraulic connectivity. Complex (`c`), peat and other
+  non-z/k units remain unclassified grey, rather than being guessed from their
+  hydraulic properties. The response retains `hydrogeological_type`, original
+  layer IDs and hydraulic properties. In **stratigraphy** mode REGIS layers have
+  unit-specific colours. Borehole columns retain observed lithology in both modes.
+- WGS84 map vertices are transformed explicitly to RD New (EPSG:28992).
+  Each model is sampled separately at its own nearest cell. No cross-model
+  interpolation or merging of stratigraphic contacts is performed.
+- GeoTOP's most-likely `lithok` and `strat` classes are retained. Class names and
+  Holocene groups, including the channel units, use GeoST metadata. Unknown
+  stratigraphic codes remain untranslated rather than being assigned a formation.
+  Common formation abbreviations are expanded for readability; composite units
+  remain composite. See the [TNO nomenclator](https://www.dinoloket.nl/stratigrafische-nomenclator).
+  Depositional environments are not inferred.
+- Holocene cover thickness sums classified Holocene voxels at each sample.
+  It does **not** establish continuous confinement. Lithology percentages exclude
+  missing/unclassified voxels, and refer to the selected elevation window.
+- Thicknesses are clipped to that window and reported as medians and ranges
+  **where present**. They are not necessarily full formation thicknesses.
+  Repeated nearest cells are included, so these are along-transect statistics,
+  not independent observations or areal estimates.
+- REGIS retains tops, bottoms, layer IDs and available `kh`, `kv`, `kD`, `c`
+  properties with source units. Original layer geometry is retained even when
+  the plotted section is clipped. REGIS `c` is read as numeric, not a timedelta.
+  Conductive-unit thickness summaries require available positive `kh`, not just a layer name.
+  Summed sublayers per formation are **not** automatically described as a single
+  aquifer; intervening aquitards and pinch-outs must be inspected.
+- Missing/above-ground/outside-grid cells remain blank. GeoTOP's requested
+  elevation range can extend below its model base; REGIS is the independent
+  deeper model. Source resolution is reported, not assumed.
+- No borehole comparison, probabilistic confidence calculation or hydraulic
+  connectivity verification is performed.
+
+## API selection and testing
+
+This viewer targets the verified GeoST 0.4.1 API:
+`GeoTop.from_netcdf` / `GeoTop.from_opendap`. The top-level model readers in the
+older analysis script are not present in this version. GeoST 0.4.1 does not
+provide a REGIS reader, so REGIS uses xarray with the actual dataset variable
+names (`bottom`, with `bot` supported for compatible snapshots).
+The layer axis is detected from the top/bottom dimensions rather than assuming
+it is called `layer`; a coordinate containing the original layer IDs is required.
+
+iMOD 1.0.0.post1 is installed in the development environment, but importing it
+did not complete during the API check, and no repository API-preferences document
+was available. The viewer therefore uses xarray's public vectorised nearest-cell
+selection, a simpler contract for returning labelled sample arrays without
+introducing a MODFLOW dependency. Coordinates, nodata, dtype, units, clipping,
+source errors and HTTP validation have focused offline regression tests:
+
+```powershell
+python -m unittest discover -s src\1-prepare\analysis_geology -v
+```
+
+The dependency-free JavaScript regression checks use Node.js:
+
+```powershell
+node src\1-prepare\analysis_geology\test_viewer.cjs
+```
+
+They exercise immediate map creation, parallel background metadata jobs,
+interactive controls during lookups, head-versus-screen plot coordinates and
+background error reporting using explicitly synthetic fixtures.
+
+Live validation additionally requires access to the model sources; the unit tests
+use clearly labelled synthetic fixtures and never present them as real geology.
