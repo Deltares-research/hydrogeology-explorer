@@ -168,6 +168,45 @@ class HeadTests(unittest.TestCase):
         read.assert_not_called()
         json.dumps(result, allow_nan=False)
 
+    def test_oversized_map_extent_prioritises_line_corridor_for_heads(self):
+        # The full NL bounding box needs far more than MAX_MAP_TILES (64) 5 km tiles; with a
+        # line selected, the search must still succeed by prioritising its corridor.
+        bounds = {"west": 3.0, "south": 50.5, "east": 7.5, "north": 54.0}
+        payload = {**request_payload(), "bounds": bounds, "buffer_m": 250}
+        empty = SimpleNamespace(
+            content=b"<response><responseType>dispatch</responseType><numberOfDocuments>0</numberOfDocuments></response>",
+            raise_for_status=lambda: None,
+        )
+        with patch.object(heads.requests, "Session") as factory, patch.object(
+            heads, "well_tubes", return_value=([], []),
+        ):
+            factory.return_value.__enter__.return_value.post.return_value = empty
+            result = heads.retrieve_head_locations(payload)
+        self.assertNotEqual(result["status"], "error")
+        self.assertTrue(result["tiles_truncated"])
+        self.assertTrue(any("prioritising the selected line's search corridor" in w for w in result["warnings"]))
+        json.dumps(result, allow_nan=False)
+
+    def test_oversized_map_extent_with_diagonal_line_uses_true_corridor_not_bounding_box(self):
+        # A long diagonal line's bounding box can cover almost the entire oversized extent even
+        # though its real, buffered corridor is a thin strip; the search must succeed by
+        # prioritising tiles actually near the line, not every tile inside its bounding box.
+        bounds = {"west": 3.0, "south": 50.5, "east": 7.5, "north": 54.0}
+        diagonal_coordinates = [list(heads.TO_WGS.transform(x, 475148 + x)) for x in [0, 100_000]]
+        payload = {"coordinates": diagonal_coordinates, "bounds": bounds, "buffer_m": 250}
+        empty = SimpleNamespace(
+            content=b"<response><responseType>dispatch</responseType><numberOfDocuments>0</numberOfDocuments></response>",
+            raise_for_status=lambda: None,
+        )
+        with patch.object(heads.requests, "Session") as factory, patch.object(
+            heads, "well_tubes", return_value=([], []),
+        ):
+            factory.return_value.__enter__.return_value.post.return_value = empty
+            result = heads.retrieve_head_locations(payload)
+        self.assertNotEqual(result["status"], "error")
+        self.assertTrue(result["tiles_truncated"])
+        json.dumps(result, allow_nan=False)
+
     def test_well_metadata_disk_cache_reuses_success_across_days_and_memory_reset(self):
         response = SimpleNamespace(json=lambda: {
             "gmwBroId": "GMW_TEST", "monitoringTubeReferences": [{"tubeNumber": 1, "gldReferences": []}],

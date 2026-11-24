@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -13,17 +14,21 @@ import geology_cache
 from geost.io.xml import schemas
 import numpy as np
 import pandas as pd
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from lxml import etree
 from pyproj import Transformer
 
-from geology_section import TO_RD, TO_WGS, number, validate_request
+from geology_section import MAX_LINE_VERTICES, TO_RD, TO_WGS, number, validate_request
 
 LOGGER = logging.getLogger(__name__)
 SOURCE = "https://publiek.broservices.nl"
 MAP_TILE_SIZE_M = 5_000
 MAX_MAP_TILES = 64
-SOIL_FIELDS = {"BHR-G": "soilNameNEN5104", "BHR-GT": "geotechnicalSoilName"}
+# Bounded concurrency for per-tile/per-object-type BRO lookups of a newly visited (uncached)
+# area, so visiting a new region does not wait on each tile one at a time; kept modest to
+# avoid triggering BRO rate limiting, matching the existing per-well metadata concurrency.
+MAX_PARALLEL_LOCATION_REQUESTS = 4
+SOIL_FIELDS = {"BHR-G": "soilNameNEN5104", "BHR-GT": "geotechnicalSoilName", "BHR-P": "standardSoilName"}
 
 
 def review_status(value: object) -> bool | None:
@@ -35,8 +40,11 @@ def review_status(value: object) -> bool | None:
     return status == "ja"
 
 
+BHR_SCHEMAS = {"BHR-G": schemas.bhrg, "BHR-GT": schemas.bhrgt, "BHR-P": schemas.bhrp}
+
+
 def read_collection(object_type: str, identifier: str):
-    schema = deepcopy(schemas.bhrg if object_type == "BHR-G" else schemas.bhrgt)
+    schema = deepcopy(BHR_SCHEMAS[object_type])
     schema["BRO"]["under_review"] = {"xpath": ".//brocom:underReview", "el-attr": "text"}
     return geost.bro_api_read(object_type, bro_ids=[identifier], crs=28992, schema=schema["BRO"])
 
@@ -128,24 +136,52 @@ def search_locations(
     return records, cached["matched"]
 
 
-def map_tiles(bbox: tuple[float, float, float, float]) -> list[tuple[float, float, float, float]]:
+def map_tiles(
+    bbox: tuple[float, float, float, float], priority_line: LineString | None = None,
+    priority_buffer: float | None = None,
+) -> tuple[list[tuple[float, float, float, float]], bool]:
+    """Tiles of MAP_TILE_SIZE_M covering bbox.
+
+    If more than MAX_MAP_TILES are needed, tiles are only searchable up to that limit. When a
+    priority_line and priority_buffer are given (the selected line and its observation buffer),
+    tiles actually within that buffer distance of the line take precedence - not merely tiles
+    overlapping the line's bounding box, which would badly overestimate the corridor for a
+    diagonal line (its bounding box can cover most of the visible extent even though the real,
+    buffered corridor along the line is a thin strip) - and the remaining, lower-priority tiles
+    covering the rest of the too-large visible extent are dropped instead of failing outright, so
+    a selected line keeps working even when the visible map is too large to search in full; the
+    second return value reports whether tiles were dropped this way. Without a priority_line (no
+    line selected), an oversized extent still raises so the caller can ask to zoom in.
+    """
     xmin, ymin, xmax, ymax = bbox
     columns = int(np.ceil((xmax - xmin) / MAP_TILE_SIZE_M))
     rows = int(np.ceil((ymax - ymin) / MAP_TILE_SIZE_M))
-    if columns < 1 or rows < 1 or columns * rows > MAX_MAP_TILES:
+    if columns < 1 or rows < 1:
         raise ValueError("Visible map extent is too large for BRO search; zoom in and try again.")
-    return [
+    all_tiles = [
         (x, y, min(x + MAP_TILE_SIZE_M, xmax), min(y + MAP_TILE_SIZE_M, ymax))
         for x in (xmin + column * MAP_TILE_SIZE_M for column in range(columns))
         for y in (ymin + row * MAP_TILE_SIZE_M for row in range(rows))
     ]
+    if len(all_tiles) <= MAX_MAP_TILES:
+        return all_tiles, False
+    if priority_line is None:
+        raise ValueError("Visible map extent is too large for BRO search; zoom in and try again.")
+    prioritized = [tile for tile in all_tiles if box(*tile).distance(priority_line) <= priority_buffer]
+    if len(prioritized) > MAX_MAP_TILES:
+        raise ValueError(
+            "The selected line's search corridor alone needs more area tiles than the BRO "
+            "search limit allows; draw a shorter line or reduce the observation buffer."
+        )
+    remaining = [tile for tile in all_tiles if tile not in prioritized]
+    return prioritized + remaining[:MAX_MAP_TILES - len(prioritized)], True
 
 
 def map_line(coordinates: object) -> tuple[LineString | None, bool]:
     if coordinates is None:
         return None, False
-    if not isinstance(coordinates, list) or not 2 <= len(coordinates) <= 30:
-        raise ValueError("A selected line must contain 2 to 30 vertices.")
+    if not isinstance(coordinates, list) or not 2 <= len(coordinates) <= MAX_LINE_VERTICES:
+        raise ValueError(f"A selected line must contain 2 to {MAX_LINE_VERTICES} vertices.")
     points = []
     for pair in coordinates:
         if not isinstance(pair, list) or len(pair) != 2:
@@ -159,8 +195,7 @@ def map_line(coordinates: object) -> tuple[LineString | None, bool]:
     line = LineString(points)
     if line.length == 0:
         raise ValueError("Selected line must have non-zero length.")
-    xmin, ymin, xmax, ymax = line.bounds
-    valid = 100 <= line.length <= 20_000 and (xmax - xmin + 500) * (ymax - ymin + 500) <= 100_000_000
+    valid = line.length >= 100
     return line, valid
 
 
@@ -189,45 +224,75 @@ def retrieve_locations(payload: dict) -> dict:
         np.floor(xmin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.floor(ymin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
         np.ceil(xmax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.ceil(ymax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
     ))
-    tiles = map_tiles(aligned)
 
     line, line_valid = map_line(payload.get("coordinates"))
     buffer = payload.get("buffer_m", 250)
     if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not np.isfinite(buffer) or not 25 <= buffer <= 500:
         raise ValueError("Borehole search buffer must be between 25 and 500 metres.")
+    # If the visible extent needs more tiles than the BRO search limit allows, prioritise tiles
+    # actually within the observation buffer of the selected line (its true corridor, not its
+    # bounding box) so it still gets searched; the rest of the map may then be left unsearched
+    # rather than failing the whole request.
+    tiles, tiles_truncated = map_tiles(aligned, line, buffer if line is not None else None)
 
-    sources = []
-    locations = []
-    for object_type in SOIL_FIELDS:
-        source = {
-            "object_type": object_type, "status": "ok", "matched_ids": None,
-            "requested_ids": [], "failures": [], "warnings": [], "corridor_count": None,
-        }
-        found_by_id = {}
+    sources = {object_type: {
+        "object_type": object_type, "status": "ok", "matched_ids": None,
+        "requested_ids": [], "failures": [], "warnings": [], "corridor_count": None,
+    } for object_type in SOIL_FIELDS}
+    found_by_type = {object_type: {} for object_type in SOIL_FIELDS}
+    errors = {}
+
+    def fetch(object_type, tile):
+        api = geost.bro.BroApi()
         try:
-            api = geost.bro.BroApi()
-            try:
-                for tile in tiles:
-                    found, _ = search_locations(api, tile, object_type, line, buffer, include_outside_corridor=True)
-                    found_by_id.update(
-                        (location["id"], location) for location in found
-                        if xmin <= location["x_rd"] <= xmax and ymin <= location["y_rd"] <= ymax
-                    )
-            finally:
-                api.session.close()
-            source["matched_ids"] = len(found_by_id)
-            source["corridor_count"] = sum(
-                location["offset_m"] is not None and location["offset_m"] <= buffer
-                for location in found_by_id.values()
-            ) if line is not None else None
-            locations.extend(found_by_id.values())
-            source["warnings"].append(f"Visible map extent searched in {len(tiles)} area tile(s).")
-        except Exception as error:
-            LOGGER.exception("BRO %s map-location search failed", object_type)
-            source["status"] = "error"
-            source["error"] = f"{type(error).__name__}: {error}"
-        sources.append(source)
+            return search_locations(api, tile, object_type, line, buffer, include_outside_corridor=True)
+        finally:
+            api.session.close()
 
+    # Both object types and all tiles are searched concurrently (bounded), so visiting a
+    # newly uncached area does not wait on each tile/object type in turn.
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_LOCATION_REQUESTS) as executor:
+        futures = {
+            executor.submit(fetch, object_type, tile): (object_type, tile)
+            for object_type in SOIL_FIELDS for tile in tiles
+        }
+        for future in as_completed(futures):
+            object_type, tile = futures[future]
+            if object_type in errors:
+                continue  # This object type already failed on an earlier tile.
+            try:
+                found, _ = future.result()
+                found_by_type[object_type].update(
+                    (location["id"], location) for location in found
+                    if xmin <= location["x_rd"] <= xmax and ymin <= location["y_rd"] <= ymax
+                )
+            except Exception as error:
+                LOGGER.exception("BRO %s map-location search failed for tile %s", object_type, tile)
+                errors[object_type] = error
+
+    locations = []
+    for object_type, source in sources.items():
+        if object_type in errors:
+            source["status"] = "error"
+            source["error"] = f"{type(errors[object_type]).__name__}: {errors[object_type]}"
+            continue
+        found_by_id = found_by_type[object_type]
+        source["matched_ids"] = len(found_by_id)
+        source["corridor_count"] = sum(
+            location["offset_m"] is not None and location["offset_m"] <= buffer
+            for location in found_by_id.values()
+        ) if line is not None else None
+        locations.extend(found_by_id.values())
+        source["warnings"].append(
+            f"Visible map extent searched in {len(tiles)} area tile(s)"
+            + (
+                ", prioritising the selected line's search corridor; the rest of the visible "
+                "extent was too large to search in full."
+                if tiles_truncated else "."
+            )
+        )
+
+    sources = list(sources.values())
     states = [source["status"] for source in sources]
     status = "ok" if all(state == "ok" for state in states) else ("error" if all(state == "error" for state in states) else "partial")
     locations.sort(key=lambda location: (location["object_type"], location["id"]))
@@ -237,8 +302,9 @@ def retrieve_locations(payload: dict) -> dict:
         "buffer_m": buffer, "coordinates_wgs84": payload.get("coordinates", []),
         "coordinates_rd": list(map(list, line.coords)) if line is not None else [],
         "line_valid": line_valid, "sources": sources, "locations": locations, "boreholes": [],
+        "tiles_truncated": tiles_truncated,
         "warnings": [
-            "Only BRO BHR-G and BHR-GT location metadata is queried; no lithological intervals are loaded.",
+            "Only BRO BHR-G, BHR-GT and BHR-P location metadata is queried; no lithological intervals are loaded.",
             "Records marked in onderzoek (underReview) are included.",
             "Location metadata is cached on disk until manually refreshed. Per-location retrieved_at "
             "is the original lookup time; new/changed boreholes require refreshing the borehole/geology cache.",
@@ -336,7 +402,7 @@ def retrieve_borehole(payload: dict) -> dict:
     if not isinstance(identifier, str) or re.fullmatch(r"BHR\d{12}", identifier) is None:
         raise ValueError("Expected a BRO borehole ID (BHR followed by 12 digits).")
     if object_type not in SOIL_FIELDS:
-        raise ValueError("Select BHR-G or BHR-GT.")
+        raise ValueError("Select BHR-G, BHR-GT or BHR-P.")
     buffer = payload.get("buffer_m", 250)
     if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not np.isfinite(buffer) or not 25 <= buffer <= 500:
         raise ValueError("Borehole search buffer must be between 25 and 500 metres.")

@@ -2,7 +2,15 @@
 
 **Hydrogeology explorer** for the Duin- en Bollenstreek.
 
-From the repository root, using a Python environment with the scientific dependencies:
+On Windows with [pixi](https://pixi.sh) available, double-click
+`src\1-prepare\analysis_geology\start_viewer.bat` (or run it from a shell) to
+start the server in its own window and open the viewer in your default
+browser in one step. Pass a port as the first argument, e.g.
+`start_viewer.bat 8766`, if 8765 is occupied; stop the server by closing its
+window or pressing Ctrl+C in it.
+
+Otherwise, from the repository root, using a Python environment with the
+scientific dependencies:
 
 ```powershell
 python src\1-prepare\analysis_geology\webapp.py
@@ -29,6 +37,10 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
 ## Use
 
 1. Click the map to add two or more vertices, from A to B. Undo or clear to redraw.
+   Once a cross-section has loaded for the current line, the next map click
+   starts a brand-new line at that point instead of adding a further vertex;
+   while a line is still being drawn (nothing has loaded for it yet), clicks
+   keep adding vertices as usual, up to 500.
    The example button draws a line around the current map centre, initially
    RD 92841, 475148.
 2. Select the elevation window in **metres NAP, positive upward**, not depth
@@ -107,10 +119,11 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    served, copied into the repository or read on each request; no additional
    online lookup or dependency is required.
 7. Set the **Observation distance from line** (25-500 m, default 250 m). Purple
-   (BHR-G) and orange (BHR-GT) markers show all locations in the visible map
-   extent. Click a marker within the selected-line buffer to request its
-   lithology; locations outside the buffer remain mapped but cannot trigger a
-   log request. Under-review locations have an amber outline and caution.
+   (BHR-G), orange (BHR-GT) and green (BHR-P) markers show all locations in
+   the visible map extent. Click a marker within the selected-line buffer to
+   request its lithology; locations outside the buffer remain mapped but
+   cannot trigger a log request. Under-review locations have an amber outline
+   and caution.
    The combined section shows loaded boreholes; click a column or use the
    selector for the full depth log and original lithological interval table.
    **Reload boreholes** refreshes the current extent, and
@@ -145,9 +158,15 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
     groundwater analyses; diamonds are geophysical chloride estimates, using
     the same colour bins. Valid source screen intervals appear as vertical
     bars. Hover for p25/p50/p75 model values or observation typecode, chloride,
-    dates and off-line distance. The shared zoom, pan and linked map cursor
+    dates and off-line distance; a single geophysical measurement (no
+    explicit count) shows its one date and n=1, rather than a bogus date
+    range or an unknown count. The shared zoom, pan and linked map cursor
     continue to work and are retained when changing colour mode.
     Percentile/threshold changes reuse loaded data without new source requests.
+    REGIS aquitard and complex/unclassified layers, from the loaded geology
+    section, are shaded as a light overlay on top of the chloride values
+    (without blocking their tooltips), with a corresponding legend entry;
+    aquifers are not shaded.
 12. **Load salinity** works independently of geology and
     head retrieval. Selecting salinity mode also loads it if necessary.
     **Groundwater salinity -- NHI fresh-salt** summarizes the visible elevation
@@ -169,33 +188,59 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
     GeoPackage metadata, never the chloride NetCDF or concentration fields.
     Source dates, depths and off-line locations are not filtered by the
     cross-section settings.
-14. Select **LHM fresh-salt model (2020)** in the section's **Colour by**
+14. Select **LHM fresh-salt model** in the section's **Colour by**
     dropdown, or use **Load LHM model**; it also loads automatically in the
     background once geology and salinity are ready (see Automatic background
     loading below), so it is often already available when you switch to it.
-    It samples the local 2020 LHM4.1-ZZ
+    It samples the LHM4.1-ZZ V35kpslr transient
     fresh-salt model run (head, freshwater-equivalent head, chloride and face
     fluxes, all iMOD IDF rasters) along the drawn line, using `imod-python`
     for every IDF read and the along-line sampling (`imod.idf.open`,
-    `imod.select.cross_section_linestring`). Choose **LHM colour by**
+    `imod.select.cross_section_linestring`). Choose the **LHM year** (default
+    2020; every year available in the run is listed once the first section
+    has loaded); if the exact requested year is unavailable, the nearest
+    available one is used automatically and reported in a warning. Changing
+    the year re-samples the line for that year specifically, independent of
+    the line/elevation window. Choose **LHM colour by**
     (chloride, freshwater head or head); hover a cell for all three values and
     its layer's top/bottom. Thin grey **streamlines** show flow direction from
     a stream-function contouring of the projected horizontal flux (Olsthoorn's
     method, the same approach as `imod.visualize.streamfunction`); they are a
     qualitative flow-direction visualisation, not particle travel time, and do
     not represent flow perpendicular to the line. Toggle them off with
-    **Show streamlines**. Where BRO heads are also loaded, a hollow triangle
-    at each screen compares its median head with the nearest LHM layer's head
-    at that position; the comparison table lists the difference per well/filter.
-    Only the 2020 timestep is available; other sea-level scenarios/timesteps
-    from the same archived LHM run are out of scope. Layer top/bottom values
+    **Show streamlines**. Where BRO heads are also loaded, every loaded
+    screen is drawn as a blue bar, exactly as in the lithology/stratigraphy
+    section - including wells with several screens at different depths.
+    Additionally, a triangle at each screen compares its median head with the
+    nearest LHM layer's head at that position, where a model layer with a
+    head value exists at that depth/position; its fill colour encodes the
+    signed difference on a diverging scale (red = LHM higher than observed,
+    blue = LHM lower, white ~ no difference), scaled to the largest
+    difference in the current section, with a separate legend row; the
+    comparison table lists the exact difference per well/filter. A screen
+    without a triangle has no matching LHM layer/head value there, not a
+    missing screen. REGIS aquitard and complex/unclassified
+    layers, from the loaded geology section, are shaded as a light overlay on
+    top of the LHM values (without blocking their tooltips), with a
+    corresponding legend entry; aquifers are not shaded.
+    Layer top/bottom values
     at or above 90 m NAP are the model's own placeholder for an
     inactive/pinched-out layer at that position and are excluded, not
     interpreted as real elevations. **Download LHM section (JSON)** exports
     the sampled layers, streamlines and warnings.
 
-Lines must be 100 m to 20 km, with at most 30 vertices and a bounding box below
-100 km2. Sampling is equally spaced at approximately 100 m, including endpoints.
+Lines must be at least 100 m long, with 2 to 500 vertices; there is no maximum
+length or bounding-box cap, so long or widely bent regional transects are
+selectable. Sampling is equally spaced at approximately 100 m, including
+endpoints, so very long lines produce proportionally more sample points and
+larger model reads/requests. Borehole and groundwater-head location searches
+across the *visible map extent* (not the line) have their own independent
+size limit unrelated to the line; if the extent needs more tiles than that
+limit allows, the selected line's own search corridor is prioritised instead
+of failing outright (see Responsive map and background requests below), but
+the rest of the visible extent may still show sparse or no data for a very
+large or widely bent selection. The cross-section sampling along the line
+itself is unaffected by that limit either way.
 Changing the line or elevation
 window clears loaded lithology logs; the map locations remain visible, and the
 line corridor is recalculated. Changing the buffer recalculates which locations
@@ -220,22 +265,60 @@ pending extent. Head-location metadata is reused when only the line changes.
 Successful well-location and complete availability metadata are cached on disk,
 as are downloaded head series, **until manually refreshed**. Panning across
 overlapping areas and restarting the server reuse them without contacting BRO.
-New areas/filters still need BRO lookups and may be slow, especially during
-rate limiting; concurrency is not increased. Failed lookups are not cached.
+Visible-map-extent searches for BRO borehole/well locations split the extent
+into 5 km tiles (per object type) and search them with bounded concurrency
+(4 at a time) rather than one at a time, so panning to a newly uncached area
+still returns promptly instead of appearing stuck; concurrency is kept modest
+to avoid triggering BRO rate limiting. Already-cached tiles are served
+instantly regardless. If the visible extent needs more tiles than the BRO
+search limit (64) allows, a selected line's own search corridor takes
+precedence: those tiles are searched first and the rest of the visible
+extent is simply left unsearched instead of the whole request failing, so a
+drawn line keeps returning its nearby borehole/head locations even when the
+map is zoomed out too far to search in full; this is reported as a warning
+(`tiles_truncated` in the JSON), not an error. The corridor is the set of
+tiles actually within the observation buffer of the line itself, not tiles
+inside the line's bounding box: for a long, diagonal line the bounding box
+can span most of the visible extent even though the true, buffered corridor
+along the line is a thin strip, so using the bounding box would have made
+long diagonal lines fail outright ("search corridor alone needs more area
+tiles...") even when their real corridor easily fit within the 64-tile limit.
+Without a selected line, an oversized extent still reports its usual "zoom in
+and try again" error, since there is nothing to prioritise. Failed lookups
+are not cached.
 Head markers use the existing Canvas renderer, one marker per well, and build
 popup/tooltip DOM only when opened rather than for every marker up front.
+A newly uncached area or a very large/diagonal line's corridor can still take
+a while to search even with bounded concurrency, since it is real BRO network
+traffic (not merely reading cached tiles) and shares a small worker pool with
+other background queries. If a line changes while an older location search
+for a since-changed selection is still in flight, that older search's own
+progress messages are suppressed (they belong to a stale generation), so the
+map's borehole/head status lines instead show a live "Updating
+borehole/head locations for the new selection (N s; waiting for an earlier
+search to finish)..." message with a ticking elapsed time, instead of staying
+frozen on a stale placeholder with no sign anything is still happening.
 
 ### Automatic background loading
 
 Once a line has two or more vertices, the tool progressively loads whatever it
 still needs without requiring any button press, resuming automatically each
 time a step finishes and whenever nothing else currently has exclusive control
-(no explicit action, such as **Analyze**, is in progress). It works through,
-in priority order, one request at a time: geology (GeoTOP/REGIS section),
-salinity, the LHM fresh-salt model, then individual borehole lithology logs
-within the observation buffer, and finally groundwater head measurements.
+(no explicit action, such as **Analyze**, is in progress). The three local
+models - geology (GeoTOP/REGIS section), salinity and the LHM fresh-salt
+model - are requested together as soon as the line exists, in their own
+server worker pool, so they never wait for BRO network searches. LHM (zarr)
+runs alongside the others; geology and salinity (both compressed NetCDF) take
+turns, which is faster than interleaving them. Only once all three have finished (or failed) does it
+load, one request at a time, individual borehole lithology logs within the
+observation buffer and finally groundwater head measurements.
 Borehole and head **locations** across the visible map extent load
-independently of this sequence, as described above. Explicit buttons
+independently of this sequence, as described above.
+
+The server starts listening immediately and imports the scientific libraries
+(and opens the LHM store) in a background warm-up thread, so the page and map
+are available within seconds of starting; a model request sent during
+warm-up simply waits for the imports to finish. Explicit buttons
 (**Analyze**, **Load heads**, **Load salinity near cross-section**, **Load LHM
 model**, lithology-log markers) remain available for an immediate, independent
 reload of any single resource and are de-duplicated against an equivalent
@@ -262,7 +345,7 @@ of head data in the Git-ignored `.cache\boreholes-geology.sqlite3`.
 They use the same versioned, gzip-compressed JSON/SQLite storage and
 generation-protected writes as the head cache, with **no automatic expiry**.
 
-- BHR-G/BHR-GT location metadata is stored per source type and stable,
+- BHR-G/BHR-GT/BHR-P location metadata is stored per source type and stable,
   RD-aligned 5 km tile. Cached tile locations are clipped to the current
   viewport and reprojected to the current transect; retrieving locations still
   never downloads logs. Empty successful tile responses can also be reused.
@@ -584,30 +667,92 @@ for unchanged bounds; manual reload clears that cache. Stale results cannot
 replace a changed viewport or disabled-layer status, and errors appear beside
 the map without blocking other sources.
 
-## LHM fresh-salt model (2020)
+## LHM fresh-salt model
 
-Source data is the LHM4.1-ZZ transient fresh-salt model run, provided locally
-as iMOD IDF rasters plus a layer-geometry NetCDF, all on the national 250 m
-RD grid:
+Source data is the LHM4.1-ZZ "V35kpslr" transient fresh-salt model run,
+provided locally as iMOD IDF rasters plus a layer-geometry NetCDF, all on the
+national 250 m RD grid:
 
-- `C:\data\NHIzoetzout\LHMzz\head\`, `head_fresh\`, `conc\`: per-layer
-  (1-39) head, freshwater-equivalent head and chloride concentration IDFs for
-  the 2020-01-01 timestep.
-- `C:\data\NHIzoetzout\LHMzz\bdgfrf\`, `bdgfff\`, `bdgflf\`: per-layer face
-  fluxes (x, y and vertical), used to derive streamlines.
+- `P:\data\model-runs\LHMzz-41_runs\LHM4.1-ZZ_V35kpslr_tr\head_zh\`,
+  `head_fresh_zh\`, `conc_zh\`: per-layer (1-39) head, freshwater-equivalent
+  head and chloride concentration IDFs, one set of 39 files per available
+  year/timestep (e.g. 2000, 2020, 2078, 2129, 2205, 2277).
+- `...\bdgfrf_zh\`, `bdgfff_zh\`, `bdgflf_zh\`: per-layer face fluxes (x, y
+  and vertical), used to derive streamlines; also per available year.
 - `C:\data\NHIzoetzout\LHMzz\top_bot.nc`: each layer's top/bottom elevation
   (m NAP), spatially varying; layer values at or above 90 m NAP are this
   model's own placeholder for an inactive/pinched-out layer at that position
-  and are treated as missing, never interpreted as a real elevation.
+  and are treated as missing, never interpreted as a real elevation. This
+  grid is time/scenario-independent and is kept at its own, separate,
+  unrelated location rather than under the transient run's folder.
 
-Only the 2020 timestep is used; this archived project contains other
-sea-level scenarios/timesteps that are explicitly out of scope here. Override
-the data/geometry paths before launching:
+`imod.idf.open`'s default `{name}_{time}_l{layer}` filename pattern parses
+both the timestep and the layer from one glob covering every available file
+of a variable, yielding a single (time, layer, y, x) array; a specific
+request selects the (layer, y, x) slice nearest to its requested **year**
+(default 2020). Because this run's years span 2000-2277 - exceeding the
+valid range of `numpy.datetime64[ns]` (roughly 1678-2262) - every read
+explicitly requests `cftime.DatetimeProlepticGregorian` time encoding
+(`use_cftime=True`), consistently for every year, not only the out-of-range
+ones. `head_fresh_zh` is assumed (by direct analogy with the equivalent
+local "head_fresh" folder, not independently verified against the live
+share) to repeat its time/layer suffix twice with different digit counts,
+which confuses `imod.idf.open`'s automatic multi-file grouping; it is read
+one (year, layer) file at a time instead, using the already-resolved year
+from `head_zh` - see `lhm_model._open_head_fresh_idf`'s docstring. If this
+naming assumption is wrong, `head_fresh_zh` fails with an informative,
+exact-path error rather than silently returning wrong data; every other
+variable is unaffected by such a failure.
+
+Override the data/geometry paths before launching:
 
 ```powershell
-$env:LHM_DIR = "C:\models\LHMzz"
+$env:LHM_DIR = "P:\data\...\LHM4.1-ZZ_V35kpslr_tr"
 $env:LHM_TOPBOT_PATH = "C:\models\LHMzz\top_bot.nc"
 ```
+
+### Speeding up LHM loading with a converted zarr store
+
+Each IDF file above covers the *entire* Netherlands at 250 m resolution for
+one timestep, and `imod.idf.open` treats each file as a single, whole-grid
+chunk. Sampling even a short local transect for one year therefore reads the
+full national grid for every layer of every needed variable (head_zh,
+head_fresh_zh, conc_zh, bdgfrf_zh, bdgfff_zh - roughly 1 GB combined per
+year, plus the ~930 MB `top_bot.nc`), and this repeats on every newly drawn
+line or year change since only final results are cached, not the raw grids
+- this is the main cause of multi-minute LHM loads.
+
+`convert_lhm_to_zarr.py` reads the source IDFs/NetCDF once (across every
+available year) and writes a single, spatially- and time-re-chunked zarr
+store (default ~25 km per spatial chunk side via `--chunk-cells`, one chunk
+per timestep/layer), so a local transect for one year only touches the
+handful of chunks near it, not the whole country or every other year:
+
+```powershell
+pixi run python convert_lhm_to_zarr.py
+```
+
+By default this reads from `LHM_DIR` (the transient run) and writes to
+`C:\data\NHIzoetzout\LHMzz_zarr` (override with `--lhm-dir`/`--zarr-dir`,
+or the `LHM_DIR`/`LHM_ZARR_DIR` environment variables - the latter is also
+what `lhm_model.py` itself checks). It converts every simple-naming LHM
+variable folder it finds under `LHM_DIR` (head_zh, conc_zh, bdgfrf_zh,
+bdgfff_zh, bdgflf_zh, bdgdrn_zh, saltload_zh) plus head_fresh_zh (built
+year-by-year from its own reader, since it cannot use the same one-glob
+approach as the others), even though only the first 5 are currently read by
+the app, in case the rest become useful later; each variable is independent,
+so one with an unexpected layout is reported and skipped rather than
+aborting the whole conversion. Re-run it whenever the source files change
+(e.g. a new year is added), or to pick a different chunk size.
+
+Once the zarr store exists at `LHM_ZARR_DIR`, `lhm_model.py` prefers it
+automatically for every subsequent request - no other configuration is
+needed. If it is ever missing, unreadable, or lacks a particular variable or
+year, that read falls back to the original IDFs/NetCDF transparently; this
+is strictly an optional speed-up, never a hard requirement. The LHM
+section's `source` field (and the on-page source/retrieval line) reports
+which backend actually served a given request, and `from_zarr` in the JSON
+confirms it explicitly.
 
 All IDF reading and along-line sampling uses `imod-python`
 (`imod.idf.open`, `imod.select.cross_section_linestring`), rather than a
@@ -634,8 +779,12 @@ caches). Source IDF/NetCDF file changes at the same configured path are not
 detected automatically.
 
 `POST /api/lhm-section` accepts the standard `coordinates`, `top`, `bottom`
-payload and supports `Prefer: respond-async`; it shares the same
-`ANALYSIS_LOCK` as `/api/section` and `/api/salinity`. `POST
+payload and supports `Prefer: respond-async`. Background (`respond-async`)
+LHM jobs run concurrently with section and salinity jobs; those two both read
+compressed NetCDF and take turns, since interleaving them was measured to be
+about three times slower than running them back to back. Only the synchronous
+form shares `ANALYSIS_LOCK` (returning 409 while another synchronous query is
+loading). `POST
 /api/lhm-cache/refresh` accepts `{}` and clears only the LHM cache.
 
 ## Sources and offline behaviour
@@ -656,6 +805,16 @@ python src\1-prepare\analysis_geology\webapp.py
 When a file is absent, its source independently falls back to public TNO
 OPeNDAP at `https://dinodata.nl/opendap/GeoTOP/geotop.nc` or
 `https://dinodata.nl/opendap/REGIS/REGIS.nc`. The response reports that fallback.
+The same automatic fallback also applies when a local file *exists* but does
+not cover the requested area: a local copy may be regionally clipped (e.g. to
+the project area) rather than covering all of the Netherlands, so each
+request checks the requested bounding box against that file's actual x/y
+coordinate extent (determined once per file path and reused for later
+requests) before using it. Moving the drawn line, or panning the map far
+enough that the visible extent requires data outside that regional extent,
+transparently switches that single request to the public OPeNDAP source
+instead of silently returning empty/truncated data; the response's warnings
+report the file's detected extent and that the public source was used.
 An existing but unreadable/incompatible file produces an explicit error rather
 than silently switching models. Source failures are logged and displayed; the
 other model remains usable. No fabricated or demonstration geology is substituted.
@@ -669,7 +828,8 @@ refreshed with **Reload boreholes**. Lithological intervals
 are requested only when a marker within the selected-line buffer is opened.
 Geological
 interpretations remain model-only; observations are not automatically used to
-validate them. CPTs, BHR-P and legacy DINO records are not included.
+validate them. BHR-G, BHR-GT and BHR-P boreholes are all included; CPTs and
+legacy DINO-only records (never migrated into BRO) are not.
 
 ## Groundwater heads and flow interpretation
 

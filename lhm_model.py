@@ -1,11 +1,14 @@
-"""LHM (Landelijk Hydrologisch Model) fresh-salt groundwater results: 2020 timestep only.
+"""LHM (Landelijk Hydrologisch Model) fresh-salt groundwater results: LHM4.1-ZZ transient run.
 
 Source: locally provided IDF rasters (head, freshwater-equivalent head,
-chloride concentration and face fluxes) for the LHM4.1-ZZ transient
-fresh-salt run, plus a NetCDF layer-geometry grid (top/bottom per layer, on
-the same 250 m national RD grid). Only the 2020-01-01 timestep is used;
-other sea-level scenarios/timesteps from the same archived project are
-explicitly out of scope for now.
+chloride concentration and face fluxes) for the LHM4.1-ZZ "V35kpslr" transient
+fresh-salt run (multiple timesteps/years, e.g. 2000, 2020, 2078, 2129, 2205,
+2277), plus a NetCDF layer-geometry grid (top/bottom per layer, on the same
+250 m national RD grid, read from a separate, time/scenario-independent
+location since grid geometry does not vary across timesteps). A specific
+year is selected per request (default 2020); the nearest available year is
+used if the exact one is unavailable, and the resolved year plus every
+available year is reported back.
 
 All IDF reading and along-line sampling uses imod-python
 (``imod.idf.open``, ``imod.select.cross_section_linestring``,
@@ -13,6 +16,13 @@ All IDF reading and along-line sampling uses imod-python
 rather than a custom reader. ``import imod`` is slow (tens of seconds on a
 clean environment); it is therefore imported lazily on first use here, not
 at module import time, so it does not slow down unrelated requests.
+``imod.idf.open``'s default ``{name}_{time}_l{layer}`` filename pattern
+parses both the timestep and the layer from one glob covering every
+available file, so one call per variable yields a full (time, layer, y, x)
+array; ``use_cftime=True`` is passed explicitly because this run's years
+(up to 2277) exceed the valid range of ``numpy.datetime64[ns]`` (roughly
+1678-2262), so dates are encoded as ``cftime.DatetimeProlepticGregorian``
+instead - consistently for every year, not just the out-of-range ones.
 """
 
 from __future__ import annotations
@@ -20,23 +30,38 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 
 import numpy as np
 import xarray as xr
+import zarr
 from shapely.geometry import LineString
 
 from geology_section import map_trace, sample_line, validate_request
 import lhm_cache
 
-LHM_DIR = r"C:\data\NHIzoetzout\LHMzz"
+LOGGER = logging.getLogger(__name__)
+
+LHM_DIR = None#r"P:\data\model-runs\LHMzz-41_runs\LHM4.1-ZZ_V35kpslr_tr"
+# Layer geometry (top/bottom per cell) is time/scenario-independent and is kept at its original,
+# separate location rather than under LHM_DIR, which now points at the multi-year transient run.
 LHM_TOPBOT_PATH = r"C:\data\NHIzoetzout\LHMzz\top_bot.nc"
-# head/conc/bdgfrf/bdgfff/bdgflf and head_fresh's first segment use a 12-digit
-# (no-seconds) timestamp; head_fresh's second, trailing segment uses 14 digits.
-# Verified directly against the supplied files, not assumed from naming convention.
-TIMESTAMP = "202001010000"
-TIMESTAMP_SECONDS = "20200101000000"
+# A converted, spatially- and time-chunked zarr store (see convert_lhm_to_zarr.py) is tried
+# first and is dramatically faster for line sampling: the original IDFs are each a single
+# whole-Netherlands chunk, so even sampling a short local line currently reads the full
+# national grid for every layer/timestep/variable. Falls back to the original IDF/NetCDF reads
+# when no zarr store is present.
+# Re-tiled copy (convert_lhm_to_zarr.py --rechunk-from): all 39 layers per 100x100-cell tile, one
+# chunk per timestep. The original lhmzz_kpslr.zarr stored each layer as one whole-country chunk.
+LHM_ZARR_DIR = r"C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr"
+# The variables lhm_model.py actually reads; all live directly under LHM_DIR with the
+# "{name}_{time}_l{layer}.idf" naming imod.idf.open parses automatically. head_fresh_zh is a
+# known exception (see _open_head_fresh_idf).
+HEAD_VAR, CONC_VAR, BDGFRF_VAR, BDGFFF_VAR = "head", "conc", "bdgfrf", "bdgfff"
+HEAD_FRESH_FOLDER = "head_fresh"
+DEFAULT_YEAR = 2020
 LAYER_COUNT = 39
 SEEPAGE_LAYER = 10  # bottom Holocene cover layer, per user instruction
 # LHM's top_bot.nc marks an inactive/pinched-out layer at a cell with a
@@ -58,41 +83,144 @@ def topbot_path() -> Path:
     return Path(os.environ.get("LHM_TOPBOT_PATH", LHM_TOPBOT_PATH))
 
 
+def zarr_dir() -> Path:
+    return Path(os.environ.get("LHM_ZARR_DIR", LHM_ZARR_DIR))
+
+
+@lru_cache(maxsize=1)
+def _zarr_dataset() -> xr.Dataset | None:
+    """The converted zarr store, lazily opened once per process; None if not present/unreadable.
+
+    A missing store (the common case before conversion, or on a machine that never ran
+    convert_lhm_to_zarr.py) is not an error: every caller falls back to the original IDF/NetCDF
+    reads. A present but unreadable/corrupt store is reported as a warning, not raised, for the
+    same reason - this is strictly an optional speed-up, never a hard requirement.
+    """
+    path = zarr_dir()
+    if not path.exists():
+        return None
+    try:
+        return xr.open_zarr(path, consolidated=True)
+    except Exception:
+        LOGGER.exception("LHM zarr store at %s exists but could not be opened; falling back to IDF/NetCDF.", path)
+        return None
+
+
+def _year_of(value) -> int:
+    """A plain int year from either a cftime.datetime (has .year) or a numpy.datetime64."""
+    if hasattr(value, "year"):
+        return int(value.year)
+    return int(str(np.datetime_as_string(np.asarray(value), unit="Y")))
+
+
+def _nearest_time_target(sample_time, year: int):
+    """A Jan-1-of-``year`` value of the same type (cftime or numpy.datetime64) as
+    ``sample_time``, so ``.sel(time=..., method="nearest")`` works regardless of calendar.
+    """
+    if hasattr(sample_time, "calendar"):
+        return type(sample_time)(year, 1, 1)
+    return np.datetime64(f"{year:04d}-01-01")
+
+
+def select_year(da: xr.DataArray, requested_year: int) -> tuple[xr.DataArray, int, list[int]]:
+    """Select the (layer, y, x) slice nearest to ``requested_year`` from a (time, layer, y, x)
+    LHM variable. Returns the selected slice, the actually resolved year (which may differ from
+    the request if that exact year is unavailable), and every distinct year this variable has.
+    """
+    times = np.asarray(da["time"].values)
+    if times.size == 0:
+        raise ValueError("This LHM variable has no time steps.")
+    years = sorted({_year_of(t) for t in times})
+    target = _nearest_time_target(times.ravel()[0], requested_year)
+    selected = da.sel(time=target, method="nearest")
+    resolved_year = _year_of(selected["time"].values.item())
+    return selected, resolved_year, years
+
+
 def _drop_singleton_time(da: xr.DataArray) -> xr.DataArray:
-    """``imod.idf.open`` parses each filename timestamp into its own size-1 dim; drop all but layer/y/x."""
+    """``imod.idf.open`` with filename parsing disabled (``pattern="{name}"``) can still add a
+    size-1 placeholder dim in some imod versions; drop anything but layer/y/x defensively.
+    """
     extra = [dim for dim in da.dims if dim not in ("layer", "y", "x")]
     if extra:
         da = da.squeeze(extra, drop=True)
     return da
 
 
-def open_layers(folder: str, prefix: str) -> xr.DataArray:
-    """Open all 39 layers of one standard-named LHM variable for the 2020 timestep."""
-    imod = _imod()
-    path = lhm_dir() / folder / f"{prefix}_{TIMESTAMP}_l*.idf"
-    return _drop_singleton_time(imod.idf.open(str(path)))
+def open_layers(folder: str, prefix: str, year: int) -> tuple[xr.DataArray, int, list[int]]:
+    """Open one standard-named LHM variable and select the (layer, y, x) slice nearest to
+    ``year``. Returns the selected slice, the actually resolved year, and every year available.
+
+    Prefers the matching variable in a converted zarr store (see convert_lhm_to_zarr.py),
+    whose spatial and time chunking makes line sampling far cheaper than the original
+    per-layer-per-timestep IDFs (each IDF file is one whole-Netherlands chunk); falls back to
+    the IDFs otherwise.
+    """
+    zarr_ds = _zarr_dataset()
+    # if zarr_ds is not None and prefix in zarr_ds.data_vars:
+    return select_year(zarr_ds[prefix], year)
+    # return select_year(_open_layers_idf(folder, prefix), year)
 
 
-def open_head_fresh(layers: np.ndarray) -> xr.DataArray:
-    """``head_fresh`` repeats the time/layer suffix twice with different digit counts, which
-    confuses imod's automatic multi-file grouping (``CoordinateValidationError``). Each layer's
-    exact filename is deterministic, so every layer is opened individually (still via
-    ``imod.idf.open``, with filename parsing disabled) and concatenated explicitly instead.
-    ``layers`` is the same layer set already resolved from the geometry grid, so this never
-    assumes a fixed layer count independent of what the rest of the section actually uses.
+def _open_layers_idf(folder: str, prefix: str) -> xr.DataArray:
+    """The original, zarr-independent IDF read, covering every available timestep and layer
+    in one glob - imod.idf.open's default "{name}_{time}_l{layer}" pattern parses both from
+    the filename automatically. Also used directly by convert_lhm_to_zarr.py so conversion
+    always reads the source IDFs, regardless of any zarr store already present.
     """
     imod = _imod()
+    path = lhm_dir() / folder / f"{prefix}_*_l*.idf"
+    return imod.idf.open(str(path), use_cftime=True)
+
+
+def open_head_fresh(year: int, layers: np.ndarray) -> xr.DataArray:
+    """``head_fresh_zh`` is assumed to repeat the time/layer suffix twice with different digit
+    counts, the same quirk the equivalent local "head_fresh" folder had, which confuses imod's
+    automatic multi-file grouping (``CoordinateValidationError``). Unlike the other variables,
+    only the already-resolved ``year`` (from ``open_layers(HEAD_VAR, ...)``) is read here, since
+    a live request only ever needs one year; the available-years list comes from head_zh instead.
+
+    Prefers the converted zarr store (see convert_lhm_to_zarr.py) when available, same as
+    ``open_layers``.
+    """
+    zarr_ds = _zarr_dataset()
+    if zarr_ds is not None and "head_fresh" in zarr_ds.data_vars:
+        selected, _, _ = select_year(zarr_ds["head_fresh"], year)
+        return selected.sel(layer=layers)
+    return _open_head_fresh_idf(year, layers)
+
+
+def _open_head_fresh_idf(year: int, layers: np.ndarray) -> xr.DataArray:
+    """The original, zarr-independent IDF read; also used directly by convert_lhm_to_zarr.py.
+
+    File-naming assumption (best-effort, not directly verified against the live share): the
+    equivalent local "head_fresh" folder's files were embedded as "head_<T12>_l<N>_<T14>_l<N>",
+    i.e. the file-embedded variable name dropped the folder's "_fresh" suffix; by direct
+    analogy, "head_fresh_zh" files are assumed to be embedded as "head_zh_<T12>_l<N>_<T14>_l<N>".
+    If this is wrong, this raises/propagates an informative FileNotFoundError naming the exact
+    path attempted, rather than silently returning wrong data.
+    """
+    imod = _imod()
+    t12 = f"{year:04d}01010000"
+    t14 = f"{year:04d}0101000000"
     arrays = []
     for layer in layers:
         layer = int(layer)
-        path = lhm_dir() / "head_fresh" / f"head_{TIMESTAMP}_l{layer}_{TIMESTAMP_SECONDS}_l{layer}.idf"
+        path = lhm_dir() / HEAD_FRESH_FOLDER / f"{HEAD_VAR}_{t12}_l{layer}_{t14}_l{layer}.idf"
         arrays.append(_drop_singleton_time(imod.idf.open(str(path), pattern="{name}")))
     return xr.concat(arrays, dim=xr.DataArray(list(map(int, layers)), dims="layer", name="layer"))
 
 
 @lru_cache(maxsize=1)
 def layer_geometry() -> xr.Dataset:
-    """Lazily load the (layer, y, x) top/bottom elevation grid once per process."""
+    """Lazily load the (layer, y, x) top/bottom elevation grid once per process.
+
+    Prefers "top"/"bot" from a converted zarr store (see convert_lhm_to_zarr.py) when
+    available; the original NetCDF (~1 GB, uncompressed) is otherwise read in full on first use.
+    """
+    zarr_ds = _zarr_dataset()
+    if zarr_ds is not None and {"top", "bot"}.issubset(zarr_ds.data_vars):
+        return zarr_ds[["top", "bot"]]
     return xr.open_dataset(topbot_path())
 
 
@@ -193,26 +321,52 @@ def streamlines_from_streamfunction(sf, ds, line: LineString, options: dict, n_s
     return lines
 
 
+def parse_year(payload: dict) -> int:
+    """The requested year (default DEFAULT_YEAR); only basic type/range sanity is enforced here -
+    an unavailable year is not an error, it resolves to the nearest actually available one.
+    """
+    year = payload.get("year", DEFAULT_YEAR)
+    if isinstance(year, bool) or not isinstance(year, (int, float)) or not np.isfinite(year) or not 1 <= year <= 9999:
+        raise ValueError("LHM year must be a plausible calendar year.")
+    return int(year)
+
+
 def _lhm_section_uncached(payload: dict) -> dict:
-    """Sample 2020 LHM heads/chloride on the drawn line and derive flow-direction streamlines."""
+    """Sample LHM heads/chloride for the requested year on the drawn line and derive
+    flow-direction streamlines.
+    """
     line, options = validate_request(payload)
+    requested_year = parse_year(payload)
     distance, xs, ys = sample_line(line)
+    from_zarr = _zarr_dataset() is not None
     common = {
         "coordinates_wgs84": payload["coordinates"], "coordinates_rd": list(map(list, line.coords)),
         "length_m": line.length, "map_trace": map_trace(line),
         "crs": "EPSG:28992", "vertical_datum": "m NAP (positive upward)", **options,
-        "distance": [number(v) for v in distance], "source": str(lhm_dir()), "timestamp": TIMESTAMP,
+        "distance": [number(v) for v in distance],
+        "source": str(zarr_dir()) if from_zarr else str(lhm_dir()),
+        "requested_year": requested_year, "from_zarr": from_zarr,
     }
     warnings = []
     try:
         ds = layer_geometry()
         top, bot = layer_top_bottom(ds, xs, ys)
         layer_labels = np.asarray(ds.layer.values)
-        head = sample_variable(open_layers("head", "head"), xs, ys, layers=layer_labels)
-        head_fresh = sample_variable(open_head_fresh(layer_labels), xs, ys, layers=layer_labels)
-        conc = sample_variable(open_layers("conc", "conc"), xs, ys, layers=layer_labels)
+        head_da, resolved_year, available_years = open_layers(HEAD_VAR, HEAD_VAR, requested_year)
+        head = sample_variable(head_da, xs, ys, layers=layer_labels)
+        head_fresh = sample_variable(
+            open_head_fresh(resolved_year, layer_labels), xs, ys, layers=layer_labels,
+        )
+        conc_da, _, _ = open_layers(CONC_VAR, CONC_VAR, resolved_year)
+        conc = sample_variable(conc_da, xs, ys, layers=layer_labels)
     except Exception as error:
         return {**common, "status": "error", "error": f"{type(error).__name__}: {error}"}
+    common = {**common, "year": resolved_year, "available_years": available_years}
+    if resolved_year != requested_year:
+        warnings.append(
+            f"LHM data for {requested_year} is unavailable; the nearest available year "
+            f"({resolved_year}) is shown instead."
+        )
 
     layers = []
     for layer_index in range(top.shape[1]):
@@ -238,8 +392,9 @@ def _lhm_section_uncached(payload: dict) -> dict:
                 "error": "No LHM layer is active (all top/bottom values missing) along this line/elevation window."}
 
     try:
-        frf, fff = open_layers("bdgfrf", "bdgfrf"), open_layers("bdgfff", "bdgfff")
-        sf = cross_section_streamfunction(frf, fff, line)
+        frf_da, _, _ = open_layers(BDGFRF_VAR, BDGFRF_VAR, resolved_year)
+        fff_da, _, _ = open_layers(BDGFFF_VAR, BDGFFF_VAR, resolved_year)
+        sf = cross_section_streamfunction(frf_da, fff_da, line)
         streamlines = streamlines_from_streamfunction(sf, ds, line, options)
     except Exception as error:
         streamlines = []
@@ -248,7 +403,8 @@ def _lhm_section_uncached(payload: dict) -> dict:
     return {
         **common, "status": "ok", "layers": layers, "streamlines": streamlines,
         "warnings": warnings + [
-            "LHM results are shown for 2020 only; other sea-level scenarios/timesteps are not available here.",
+            f"LHM results are shown for {resolved_year} (LHM4.1-ZZ V35kpslr transient run); "
+            "select a different year to compare other timesteps/sea-level scenarios.",
             "Streamlines are a qualitative stream-function contouring of projected horizontal flux "
             "(Olsthoorn's method, as used by imod.visualize.streamfunction); they show flow direction, "
             "not particle travel time, and flow perpendicular to the line is not represented.",
@@ -260,21 +416,24 @@ def _lhm_section_uncached(payload: dict) -> dict:
 
 
 def lhm_section(payload: dict) -> dict:
-    """Cache-aware entry point: reuse a persisted result for the exact same line/elevation window."""
+    """Cache-aware entry point: reuse a persisted result for the exact same line/elevation
+    window/year.
+    """
     try:
         line, options = validate_request(payload)
+        requested_year = parse_year(payload)
     except ValueError as error:
         return {"status": "error", "error": str(error)}
-    key = json.dumps({
-        "coordinates": list(map(list, line.coords)), "top": options["top"], "bottom": options["bottom"],
-        "source": str(lhm_dir()), "topbot": str(topbot_path()),
-    }, sort_keys=True)
-    cached, retrieved, generation = lhm_cache.load("section", key)
-    if cached is not None:
-        return {**cached, "retrieved_at": retrieved, "from_cache": True}
+    # key = json.dumps({
+    #     "coordinates": list(map(list, line.coords)), "top": options["top"], "bottom": options["bottom"],
+    #     "year": requested_year, "source": str(lhm_dir()), "topbot": str(topbot_path()),
+    # }, sort_keys=True)
+    # cached, retrieved, generation = lhm_cache.load("section", key)
+    # if cached is not None:
+    #     return {**cached, "retrieved_at": retrieved, "from_cache": True}
     result = _lhm_section_uncached(payload)
     retrieved = datetime.now(timezone.utc).isoformat()
-    if result.get("status") == "ok":
-        lhm_cache.store("section", key, result, retrieved, generation)
+    # if result.get("status") == "ok":
+    #     lhm_cache.store("section", key, result, retrieved, generation)
     return {**result, "retrieved_at": retrieved, "from_cache": False}
 

@@ -81,6 +81,7 @@ async function main() {
           getBounds:()=>({getWest:()=>mapBounds.west,getEast:()=>mapBounds.east,getSouth:()=>mapBounds.south,getNorth:()=>mapBounds.north}),
           invalidateSize(){}, fitBounds(){}, hasLayer(layer){return this.layers.has(layer);},
           removeLayer(layer){this.layers.delete(layer);},
+          distance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1])*111000;},
         };
       },
       tileLayer:()=>new Layer(), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
@@ -219,6 +220,15 @@ async function main() {
       distance_m:500,offset_m:0,count:3,downloaded_count:3,
       first_measurement:"2001-01-01",last_measurement:"2026-01-01",
       qualifier_counts:{goedgekeurd:3},warnings:[],
+    },{
+      // A deeper screen at the same well, below any LHM layer defined at this position (the
+      // reported bug: this screen must still be drawn, just without a comparison triangle).
+      id:"SYNTHETIC_2",well_id:"SYNTHETIC",tube_nr:2,latitude:52.26,longitude:4.47,
+      first_date:"2001-01-01",last_date:"2026-01-01",under_review:false,
+      screen_top_m_nap:-24,screen_bottom_m_nap:-26,screen_mid_m_nap:-25,median_m_nap:.8,
+      distance_m:500,offset_m:0,count:3,downloaded_count:3,
+      first_measurement:"2001-01-01",last_measurement:"2026-01-01",
+      qualifier_counts:{goedgekeurd:3},warnings:[],
     }],
   };
   vm.runInContext("headReport=fixture;renderHeads();",context);
@@ -238,7 +248,8 @@ async function main() {
   assert.ok(glyph.children.some(node=>node.textContent==="h=1.50 m"));
 
   context.lhmFixture={
-    status:"ok",source:"C:\\data\\NHIzoetzout\\LHMzz",timestamp:"20200101000000",
+    status:"ok",source:"P:\\data\\model-runs\\LHMzz-41_runs\\LHM4.1-ZZ_V35kpslr_tr",
+    requested_year:2020,year:2020,available_years:[2000,2020,2078,2129,2205,2277],
     retrieved_at:"2026-11-12T00:00:00Z",from_cache:false,
     coordinates_wgs84:context.fixture.coordinates_wgs84,map_trace:[],length_m:1000,top:20,bottom:-30,
     distance:[0,500,1000],
@@ -247,13 +258,22 @@ async function main() {
       {layer:2,top:[-10,-10,-10],bottom:[-20,-20,-20],head:[.5,.6,null],head_fresh:[.5,.6,null],chloride_g_l:[5,5,null]},
     ],
     streamlines:[[[0,-5],[500,-8],[1000,-12]]],
-    warnings:["LHM results are shown for 2020 only; other sea-level scenarios/timesteps are not available here."],
+    warnings:["LHM results are shown for 2020 (LHM4.1-ZZ V35kpslr transient run); select a different year to compare other timesteps/sea-level scenarios."],
   };
   element("mode").value="lhm";element("mode").onchange();
   await tick(250);await tick(1000);
   assert.ok(requests.some(request=>request.url==="/api/lhm-section"),"Switching to LHM mode must auto-load it once.");
+  const firstLhmRequest=requests.find(request=>request.url==="/api/lhm-section");
+  assert.equal(JSON.parse(firstLhmRequest.options.body).year,2020,"The first LHM request must use the default/placeholder year.");
   assert.equal(element("lhm-results").hidden,false);
   assert.equal(element("download-lhm").disabled,false);
+  assert.deepEqual(Array.from(element("lhm-year").children,o=>o.value),["2000","2020","2078","2129","2205","2277"],
+    "The year dropdown must be populated from available_years after a successful load.");
+  assert.equal(element("lhm-year").value,"2020");
+  // This load's own .finally() queues a follow-on auto-load step (geology/salinity, not set up
+  // by this test's fixtures); cancel it so it cannot fire during a later, unrelated tick() call
+  // (the same pattern used elsewhere in this file for this exact situation).
+  vm.runInContext("autoLoadGeneration++;clearTimeout(autoLoadTimer);",context);
   const lhmSvg=element("combined-chart").children[0];
   const lhmLayer=lhmSvg.children.find(node=>node.attributes?.["data-source"]==="lhm");
   assert.equal(lhmLayer.children.length,6,"Two layers times three sample positions must each draw a cell.");
@@ -264,16 +284,47 @@ async function main() {
   const streamGroup=lhmSvg.children.find(node=>node.attributes?.["data-source"]==="lhm-streamlines");
   assert.ok(streamGroup,"Streamlines must be drawn by default.");
   assert.equal(streamGroup.children.length,1);
+  const screensGroup=lhmSvg.children.find(node=>node.attributes?.["data-source"]==="lhm-head-screens");
+  assert.equal(screensGroup.children.length,2,
+    "Every loaded screen must be drawn, including one with no matching LHM layer at this position.");
   const comparisonGroup=lhmSvg.children.find(node=>node.attributes?.["data-source"]==="lhm-head-comparison");
   assert.equal(comparisonGroup.children.length,1,"One BRO filter falls within the loaded LHM section.");
   assert.ok(comparisonGroup.children[0].children[0].textContent.includes("BRO median head 1.50")
     &&comparisonGroup.children[0].children[0].textContent.includes("LHM layer 1 head 1.20"));
+  assert.ok(comparisonGroup.children[0].children[0].textContent.includes("LHM lower"),
+    "LHM head (1.20) below the BRO median (1.50) must be reported as lower.");
+  const triangle=comparisonGroup.children[0].children[1];
+  assert.ok(triangle.attributes.fill.startsWith("hsl(216"),
+    "A lower LHM head than BRO must colour the triangle on the blue side of the diverging scale.");
+  const diffLegend=element("combined-chart").children[2];
+  assert.equal(diffLegend.children.length,3,"Head-difference legend must show low/neutral/high swatches.");
+  assert.ok(diffLegend.children[0].children[1].includes("LHM lower"));
+  assert.ok(diffLegend.children[2].children[1].includes("LHM higher"));
   assert.equal(element("lhm-head-comparison").children[0].children[1].children[0].textContent,"SYNTHETIC / 1");
   element("lhm-streamlines").checked=false;element("lhm-streamlines").onchange();
   const afterToggle=element("combined-chart").children[0];
   assert.ok(!afterToggle.children.some(node=>node.attributes?.["data-source"]==="lhm-streamlines"),
     "Unchecking Show streamlines must remove them from the section.");
   element("lhm-streamlines").checked=true;element("lhm-streamlines").onchange();
+
+  const lhmRequestCountBefore=requests.filter(request=>request.url==="/api/lhm-section").length;
+  context.lhmFixture={...context.lhmFixture,requested_year:2078,year:2078,
+    layers:[{layer:1,top:[0,0,0],bottom:[-10,-10,-10],head:[2.0,2.0,2.0],head_fresh:[2.0,2.0,2.0],chloride_g_l:[.3,.3,.3]}]};
+  element("lhm-year").value="2078";
+  const yearChange=element("lhm-year").onchange();
+  assert.equal(vm.runInContext("lhmReport",context),null,"Changing the year must clear the stale report immediately.");
+  await tick(250);await tick(1000);await yearChange;
+  assert.equal(requests.filter(request=>request.url==="/api/lhm-section").length,lhmRequestCountBefore+1,
+    "Changing the year must trigger exactly one new LHM request.");
+  const lastLhmRequest=requests.filter(request=>request.url==="/api/lhm-section").at(-1);
+  assert.equal(JSON.parse(lastLhmRequest.options.body).year,2078);
+  assert.equal(element("lhm-status").textContent.includes("LHM 2078"),true);
+  assert.equal(element("lhm-year").value,"2078");
+  // The reload's .finally() queues a follow-on auto-load step (geology/salinity, not set up by
+  // this test's fixtures); cancel it the same way other tests in this file do, so it cannot
+  // fire during a later, unrelated tick() call.
+  vm.runInContext("autoLoadGeneration++;clearTimeout(autoLoadTimer);",context);
+
   const refreshingLhm=element("refresh-lhm-cache").onclick();
   assert.equal(element("refresh-lhm-cache").disabled,true);
   await flush();await tick(1000);await refreshingLhm;
@@ -354,6 +405,14 @@ async function main() {
     "Chemical analyses must use circle symbols.");
   assert.ok(geophysics.children.some(node=>node.attributes?.d),
     "Geophysical estimates must use diamond symbols.");
+  assert.ok(analysis.children[0].textContent.includes("1980 to 1990") && analysis.children[0].textContent.includes("n=3"),
+    "An analysis with an explicit count/date range must show both as-is.");
+  assert.ok(geophysics.children[0].textContent.includes("1970") && !geophysics.children[0].textContent.includes(" to "),
+    "A single geophysical measurement must show its one date, not a range with an unknown end.");
+  assert.ok(geophysics.children[0].textContent.includes("n=1"),
+    "A single geophysical measurement with no explicit count must default to n=1, not unknown.");
+  assert.equal(element("salinity-table").children[0].children[2].children[4].textContent,"value / 1");
+  assert.equal(element("salinity-table").children[0].children[2].children[5].textContent,"1970");
   assert.ok(!salinitySvg.children.some(node=>node.attributes?.["data-source"]==="heads"),
     "Salinity mode must not obscure chloride with head/geological layers.");
   vm.runInContext("zoomSection(.5);",context);
@@ -404,6 +463,43 @@ async function main() {
   clampedSvg.fire("pointerdown",panEvent(585,190));
   clampedSvg.fire("pointerup",panEvent(1615,530));
   assert.equal(vm.runInContext("sectionView.left",context),0,"Panning cannot move outside the loaded transect.");
+
+  // REGIS aquitard/complex layers from the loaded geology section must be shaded as a light
+  // overlay on top of the salinity and LHM views, without shading aquifers.
+  context.regisOverlayFixture={
+    status:"ok",
+    layers:[
+      {code:"NUKRz1",name:"Kreftenheye",hydrogeological_type:"aquifer",top:[0,0,0],bottom:[-10,-10,-10]},
+      {code:"NUPZWAk1",name:"Peize-Waalre",hydrogeological_type:"aquitard",top:[-10,-10,-10],bottom:[-20,-20,-20]},
+      {code:"NUmv",name:"Maaiveld",hydrogeological_type:"unclassified",top:[0,0,0],bottom:[-5,-5,-5]},
+    ],
+  };
+  vm.runInContext(
+    "report={regis:regisOverlayFixture,distance:[0,500,1000],length_m:1000,coordinates_wgs84:lhmFixture.coordinates_wgs84,map_trace:[]};salinityReport=salinityFixture;lhmReport=lhmFixture;",
+    context,
+  );
+  element("mode").value="salinity";element("mode").onchange();
+  const salinityOverlaySvg=element("combined-chart").children[0];
+  const salinityAquitardOverlay=salinityOverlaySvg.children.find(node=>node.attributes?.["data-source"]==="regis-aquitard-overlay");
+  const salinityUnclassifiedOverlay=salinityOverlaySvg.children.find(node=>node.attributes?.["data-source"]==="regis-unclassified-overlay");
+  assert.ok(salinityAquitardOverlay,"REGIS aquitard layers must be shaded over the salinity section.");
+  assert.ok(salinityUnclassifiedOverlay,"REGIS complex/unclassified layers must also be shaded over the salinity section.");
+  assert.ok(!salinityOverlaySvg.children.some(node=>node.attributes?.["data-source"]==="regis-aquifer-overlay"),
+    "REGIS aquifers must not be shaded; only aquitard/complex layers are.");
+  assert.equal(salinityAquitardOverlay.children.length,3,"One shaded rect per sampled position for the aquitard layer.");
+  assert.equal(salinityAquitardOverlay.attributes["pointer-events"],"none",
+    "The shade must not block hovering the underlying chloride cells.");
+  assert.ok(element("combined-chart").children.some(node=>node.className==="legend"
+    &&node.children.some(item=>item.children[1]==="REGIS aquitard (shaded)")),
+    "The salinity legend must list the REGIS aquitard shade.");
+
+  element("mode").value="lhm";element("mode").onchange();
+  const lhmOverlaySvg=element("combined-chart").children[0];
+  assert.ok(lhmOverlaySvg.children.some(node=>node.attributes?.["data-source"]==="regis-aquitard-overlay"),
+    "REGIS aquitard layers must also be shaded over the LHM section.");
+  assert.ok(lhmOverlaySvg.children.some(node=>node.attributes?.["data-source"]==="regis-unclassified-overlay"));
+  assert.ok(!lhmOverlaySvg.children.some(node=>node.attributes?.["data-source"]==="regis-aquifer-overlay"));
+  vm.runInContext("report=null;sectionView=null;",context);
 
   context.geotopFixture={
     ...context.fixture,distance:[0,1000],
@@ -578,9 +674,9 @@ async function main() {
   assert.equal(element("nomenclator-status").className,"error");
   nomenclatorError=false;
 
-  // Progressive background auto-loading: once a line exists, geology, salinity, LHM, borehole
-  // logs within the buffer and head measurements must each load without any button press, in
-  // priority order, one resource at a time, resuming automatically as each step completes.
+  // Progressive background auto-loading: once a line exists, geology, salinity and LHM start
+  // together; then borehole logs within the buffer and head measurements load one at a time,
+  // all without any button press, resuming automatically as each step completes.
   // Invalidate any auto-load continuation already pending from earlier in this test (it would
   // otherwise run prematurely, before the fixtures below exist) and drain any stale
   // location-search timer left by earlier cache-refresh tests, so neither fires during this test.
@@ -599,7 +695,7 @@ async function main() {
   context.autoBoreReport={
     status:"ok",source:"Synthetic",created:"2026-11-12",crs:"EPSG:28992",bbox:[92000,474000,94000,476000],
     buffer_m:250,sources:[],warnings:[],failures:[],searched_wells:1,line_valid:true,
-    coordinates_wgs84:[[4.46,52.26],[4.48,52.26]],
+    coordinates_wgs84:[[4.46,52.26],[4.48,52.26]],coordinates_rd:[[93000,475000],[93200,475100]],
     locations:[{
       id:"AUTO_BORE",object_type:"BHR-P",offset_m:10,distance_m:500,latitude:52.26,longitude:4.47,
       x_rd:93000,y_rd:475000,retrieved_at:null,from_cache:false,under_review:false,
@@ -620,7 +716,8 @@ async function main() {
   const pipelineUrls=()=>requests.slice(baseline).map(request=>request.url)
     .filter(url=>["/api/section","/api/salinity","/api/lhm-section","/api/borehole","/api/heads"].includes(url));
   await tick(250);
-  assert.deepEqual(pipelineUrls(),["/api/section"],"Geology must load first, before salinity, LHM, borehole logs or heads.");
+  assert.deepEqual(pipelineUrls().slice().sort(),["/api/lhm-section","/api/salinity","/api/section"],
+    "Geology, salinity and LHM must all start together first, before borehole logs or heads.");
   assert.equal(element("load-heads").disabled,false,
     "Load buttons must stay clickable while a background resource is loading, to jump the queue.");
   assert.equal(element("load-salinity").disabled,false);
@@ -629,29 +726,27 @@ async function main() {
   assert.equal(element("undo").disabled,false,
     "The line must stay editable while background loading is in progress.");
   assert.equal(element("top").disabled,false);
-  await tick(1000);
-  assert.equal(vm.runInContext("report",context),context.sectionFixture,"Geology must load without a button press.");
-  await tick(250);
-  assert.deepEqual(pipelineUrls(),["/api/section","/api/salinity"],"Salinity must load next, before LHM, borehole logs or heads.");
-  await tick(1000);
-  assert.equal(vm.runInContext("salinityReport",context),context.salinityFixture);
-  // Pressing Load LHM model while still waiting on the background queue must jump ahead
-  // immediately rather than wait for geology/salinity-then-LHM ordering to reach it.
+  // Pressing Load LHM model while the background request is already in flight must reuse it,
+  // not issue a second lhm-section request.
   const jumpedLhmClick=element("load-lhm").onclick();
   await flush();
-  assert.deepEqual(pipelineUrls(),["/api/section","/api/salinity","/api/lhm-section"],
-    "Clicking Load LHM model must start it immediately, ahead of the background queue's own turn.");
+  assert.equal(pipelineUrls().filter(url=>url==="/api/lhm-section").length,1,
+    "Clicking Load LHM model during the background load must not duplicate the request.");
   await tick(1000);await jumpedLhmClick;
+  assert.equal(vm.runInContext("report",context),context.sectionFixture,"Geology must load without a button press.");
+  assert.equal(vm.runInContext("salinityReport",context),context.salinityFixture);
   assert.equal(vm.runInContext("lhmReport",context),context.lhmFixture);
   await tick(250);
-  assert.deepEqual(pipelineUrls(),["/api/section","/api/salinity","/api/lhm-section","/api/borehole"],
-    "Borehole lithology within the line buffer must load before head measurements; the background "+
-    "queue's own turn for LHM must not re-request an already-loaded model (no duplicate lhm-section entry).");
+  const modelUrls=pipelineUrls().slice(0,3).sort();
+  assert.deepEqual(modelUrls,["/api/lhm-section","/api/salinity","/api/section"]);
+  assert.deepEqual(pipelineUrls().slice(3),["/api/borehole"],
+    "Borehole lithology within the line buffer must load after the models and before head measurements, "+
+    "without re-requesting an already-loaded model.");
   await tick(1000);
   assert.equal(vm.runInContext("boreReport.boreholes.length",context),1);
   assert.equal(vm.runInContext("boreReport.boreholes[0].id",context),"AUTO_BORE");
   await tick(250);
-  assert.deepEqual(pipelineUrls(),["/api/section","/api/salinity","/api/lhm-section","/api/borehole","/api/heads"],
+  assert.deepEqual(pipelineUrls().slice(3),["/api/borehole","/api/heads"],
     "Head measurements must load last, completing the fully automatic background pipeline.");
   await tick(1000);
   assert.equal(vm.runInContext("headReport",context),context.fixture);
@@ -659,6 +754,20 @@ async function main() {
   await tick(250);await tick(1000);
   assert.equal(pipelineUrls().length,pipelineRequestCount,
     "Once every resource is loaded, the background pipeline must stay idle and not repeat requests.");
+
+  // Clicking the map starts a new line once a cross-section is loaded, instead of extending
+  // the currently-drawn line with another vertex.
+  assert.equal(vm.runInContext("coordinates.length",context),2,
+    "Precondition: a two-point line is already drawn and loaded.");
+  vm.runInContext('map.fire("click",{latlng:{lat:52.30,lng:4.50}});',context);
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context)),[[52.30,4.50]],
+    "Clicking after a cross-section has loaded must start a fresh line, not add a third vertex.");
+  assert.equal(vm.runInContext("report",context),null,
+    "Starting a new line must discard the previous section's loaded data.");
+  // Nothing has loaded yet for this fresh line, so a further click must still extend it.
+  vm.runInContext('map.fire("click",{latlng:{lat:52.20,lng:4.40}});',context);
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context)),[[52.30,4.50],[52.20,4.40]],
+    "Before anything has loaded for a new line, a second click must extend it, not reset it.");
 
   console.log("Viewer checks passed: map-first/background loading, opt-in salinity sites/grouping/retries/stale suppression, percentile overlays/boundaries/hatching/nodata/shared zoom, explicit errors.");
 }

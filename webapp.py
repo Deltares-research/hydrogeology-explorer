@@ -14,19 +14,71 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
-from geology_section import TO_WGS, analyze
-from borelogs import retrieve_borehole, retrieve_locations
-from heads import refresh_head_cache, retrieve_head_locations, retrieve_heads
-from salinity import retrieve_salinity, retrieve_salinity_locations
-from geology_cache import refresh_geology_cache
-from dino_nomenclator import refresh_nomenclator
-from lhm_model import lhm_section
-from lhm_cache import refresh_lhm_cache
+import importlib
 
 LOGGER = logging.getLogger(__name__)
+
+# The scientific stack (xarray, geost, geopandas, imod, ...) takes tens of seconds to import.
+# Readers are therefore resolved lazily, so the server listens - and the page and map load -
+# immediately; warm_up() imports everything in a background thread at startup. A request that
+# arrives before warm-up finishes simply waits on Python's per-module import lock.
+BACKEND_MODULES = [
+    "geology_section", "borelogs", "heads", "salinity", "geology_cache",
+    "dino_nomenclator", "lhm_model", "lhm_cache",
+]
+
+
+def _lazy(module: str, name: str) -> Callable[[dict], dict]:
+    def reader(payload: dict) -> dict:
+        return getattr(importlib.import_module(module), name)(payload)
+    reader.__name__ = name
+    return reader
+
+
+analyze = _lazy("geology_section", "analyze")
+retrieve_borehole = _lazy("borelogs", "retrieve_borehole")
+retrieve_locations = _lazy("borelogs", "retrieve_locations")
+refresh_head_cache = _lazy("heads", "refresh_head_cache")
+retrieve_head_locations = _lazy("heads", "retrieve_head_locations")
+retrieve_heads = _lazy("heads", "retrieve_heads")
+retrieve_salinity = _lazy("salinity", "retrieve_salinity")
+retrieve_salinity_locations = _lazy("salinity", "retrieve_salinity_locations")
+refresh_geology_cache = _lazy("geology_cache", "refresh_geology_cache")
+refresh_nomenclator = _lazy("dino_nomenclator", "refresh_nomenclator")
+lhm_section = _lazy("lhm_model", "lhm_section")
+refresh_lhm_cache = _lazy("lhm_cache", "refresh_lhm_cache")
+
+
+def warm_up() -> None:
+    """Import backends and open the slow-to-open model sources once, off the request path."""
+    started = time.monotonic()
+    try:
+        for module in BACKEND_MODULES:
+            importlib.import_module(module)
+        LOGGER.info("Backends imported in %.1f s", time.monotonic() - started)
+        lhm_model = importlib.import_module("lhm_model")
+        lhm_model._zarr_dataset()
+        lhm_model.layer_geometry()
+        lhm_model._imod()
+        # One short sample absorbs the first-call setup (~10 s) that would otherwise delay the
+        # user's first LHM section.
+        to_wgs = importlib.import_module("geology_section").TO_WGS
+        lhm_model.lhm_section({
+            "coordinates": [list(to_wgs.transform(92500, 475148)), list(to_wgs.transform(93200, 475148))],
+            "top": 20, "bottom": -150, "year": lhm_model.DEFAULT_YEAR,
+        })
+        LOGGER.info("Warm-up finished in %.1f s", time.monotonic() - started)
+    except Exception:
+        LOGGER.exception("Warm-up failed; requests will retry the imports themselves.")
 ANALYSIS_LOCK = threading.Lock()
 JOB_LOCK = threading.Lock()
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hydrogeology")
+# Local model sections get their own pool, so they never queue behind slow BRO network searches
+# (map locations, borelogs, heads) that share WORKERS.
+MODEL_PATHS = {"/api/section", "/api/salinity", "/api/lhm-section"}
+MODEL_WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="hydrogeology-model")
+NETCDF_PATHS = {"/api/section", "/api/salinity"}
+NETCDF_LOCK = threading.Lock()
 MAX_JOBS = 16
 JOB_TTL_SECONDS = 300
 
@@ -41,9 +93,12 @@ JOBS: dict[str, Job] = {}
 
 
 def run_query(path: str, reader: Callable[[dict], dict], payload: dict) -> tuple[int, dict]:
+    # LHM (zarr) runs concurrently with everything else. Geology and salinity both read
+    # compressed NetCDF through the single global HDF5 lock; interleaving them was measured to be
+    # ~3x slower than running them back to back (23-30 s vs 7.5 s), so they take turns.
     try:
-        if path in {"/api/section", "/api/salinity", "/api/lhm-section"}:
-            with ANALYSIS_LOCK:
+        if path in NETCDF_PATHS:
+            with NETCDF_LOCK:
                 data = reader(payload)
         else:
             data = reader(payload)
@@ -84,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
                 status, result = job.future.result()
                 self.send_json(status, result)
         elif self.path == "/api/config":
-            lon, lat = TO_WGS.transform(92841, 475148)
+            lon, lat = importlib.import_module("geology_section").TO_WGS.transform(92841, 475148)
             self.send_json(200, {"center": [lat, lon]})
         elif self.path == "/":
             body = Path(__file__).with_name("geology_viewer.html").read_bytes()
@@ -150,7 +205,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(429, {"error": "Too many background queries are pending. Please wait and retry."})
                     return
                 identifier = uuid4().hex
-                future = WORKERS.submit(run_query, self.path, readers[self.path], payload)
+                pool = MODEL_WORKERS if self.path in MODEL_PATHS else WORKERS
+                future = pool.submit(run_query, self.path, readers[self.path], payload)
                 JOBS[identifier] = Job(future, now)
             self.send_json(202, {"job_id": identifier, "status": "queued"})
             return
@@ -176,13 +232,15 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Hydrogeology explorer: http://127.0.0.1:{args.port}", flush=True)
+    threading.Thread(target=warm_up, name="warm-up", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping Hydrogeology explorer.", flush=True)
     finally:
         server.server_close()
-        WORKERS.shutdown(wait=False, cancel_futures=True)
+        for pool in (WORKERS, MODEL_WORKERS):
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 if __name__ == "__main__":

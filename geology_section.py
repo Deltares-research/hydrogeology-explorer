@@ -7,6 +7,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import geost
@@ -23,6 +24,10 @@ GEOTOP_PATH = r"C:\data\GEOTOP\geotop.nc"
 REGIS_PATH = r"C:\data\REGIS\REGIS.nc"
 GEOTOP_URL = "https://dinodata.nl/opendap/GeoTOP/geotop.nc"
 REGIS_URL = "https://dinodata.nl/opendap/REGIS/REGIS.nc"
+# No cap on line length (see validate_request), but a long, meaningfully bent transect still
+# needs enough vertices to represent its path; kept generous but bounded to avoid pathological
+# per-vertex cost in line.distance()/line.project() for the borehole/head corridor search.
+MAX_LINE_VERTICES = 500
 TO_RD = Transformer.from_crs(4326, 28992, always_xy=True)
 TO_WGS = Transformer.from_crs(28992, 4326, always_xy=True)
 FORMATION_NAMES = {
@@ -232,8 +237,8 @@ def regis_unit_type(code: str) -> str:
 def validate_request(payload: dict) -> tuple[LineString, dict]:
     """Validate WGS84 GeoJSON-style coordinates and elevation limits."""
     coordinates = payload.get("coordinates")
-    if not isinstance(coordinates, list) or not 2 <= len(coordinates) <= 30:
-        raise ValueError("Draw a line with 2 to 30 vertices.")
+    if not isinstance(coordinates, list) or not 2 <= len(coordinates) <= MAX_LINE_VERTICES:
+        raise ValueError(f"Draw a line with 2 to {MAX_LINE_VERTICES} vertices.")
     points = []
     for pair in coordinates:
         if not isinstance(pair, list) or len(pair) != 2:
@@ -245,11 +250,8 @@ def validate_request(payload: dict) -> tuple[LineString, dict]:
             raise ValueError("Select a line within the Netherlands.")
         points.append(TO_RD.transform(lon, lat))
     line = LineString(points)
-    if not 100 <= line.length <= 20_000:
-        raise ValueError("Line length must be between 100 m and 20 km.")
-    xmin, ymin, xmax, ymax = line.bounds
-    if (xmax - xmin + 500) * (ymax - ymin + 500) > 100_000_000:
-        raise ValueError("The line bounding box must be smaller than 100 km2.")
+    if line.length < 100:
+        raise ValueError("Line length must be at least 100 m.")
     options = {}
     for key, default in [("bottom", -150), ("top", 20)]:
         value = payload.get(key, default)
@@ -375,13 +377,55 @@ def summarize_geotop(
     return paragraphs, rows
 
 
+@lru_cache(maxsize=4)
+def local_dataset_extent(path: str) -> tuple[float, float, float, float] | None:
+    """Actual x/y coordinate extent (RD, metres) of a local NetCDF file.
+
+    Local GeoTOP/REGIS copies may be regionally clipped (e.g. to the project area)
+    rather than covering all of the Netherlands. This lets callers detect requests
+    that fall outside that region and fall back to the nationally complete public
+    OPeNDAP source instead of silently returning no/truncated data. Not re-checked
+    if the file changes during a server run, consistent with the other local-file
+    caches in this application.
+    """
+    try:
+        with xr.open_dataset(path, decode_times=False) as ds:
+            x, y = np.asarray(ds["x"], dtype=float), np.asarray(ds["y"], dtype=float)
+            if x.size == 0 or y.size == 0:
+                return None
+            return float(np.nanmin(x)), float(np.nanmin(y)), float(np.nanmax(x)), float(np.nanmax(y))
+    except Exception:
+        LOGGER.exception("Could not determine the local dataset extent for %s", path)
+        return None
+
+
+def bbox_within_extent(bbox: tuple, extent: tuple, tolerance_m: float = 150.0) -> bool:
+    xmin, ymin, xmax, ymax = bbox
+    ext_xmin, ext_ymin, ext_xmax, ext_ymax = extent
+    return (
+        xmin >= ext_xmin - tolerance_m and xmax <= ext_xmax + tolerance_m
+        and ymin >= ext_ymin - tolerance_m and ymax <= ext_ymax + tolerance_m
+    )
+
+
 def load_geotop(bbox: tuple) -> tuple[xr.Dataset, str, list[str]]:
     path = Path(os.environ.get("GEOTOP_PATH", GEOTOP_PATH))
     warnings = []
-    if path.is_file():
-        model = geost.bro.GeoTop.from_netcdf(path, bbox=bbox, data_vars=["lithok", "strat"], lazy=True)
-        return model.ds, str(path), warnings
-    warnings.append(f"Local GeoTOP file unavailable ({path}); using public OPeNDAP.")
+    if not path.is_file():
+        warnings.append(f"Local GeoTOP file unavailable ({path}); using public OPeNDAP.")
+    else:
+        extent = local_dataset_extent(str(path))
+        if extent is None:
+            warnings.append(f"Could not determine the local GeoTOP file's regional extent ({path}); using public OPeNDAP.")
+        elif not bbox_within_extent(bbox, extent):
+            warnings.append(
+                "Requested area falls outside the local GeoTOP file's regional extent "
+                f"(RD x {extent[0]:.0f}-{extent[2]:.0f} m, y {extent[1]:.0f}-{extent[3]:.0f} m); "
+                "using public OPeNDAP for this request."
+            )
+        else:
+            model = geost.bro.GeoTop.from_netcdf(path, bbox=bbox, data_vars=["lithok", "strat"], lazy=True)
+            return model.ds, str(path), warnings
     model = geost.bro.GeoTop.from_opendap(
         url=GEOTOP_URL, bbox=bbox, data_vars=["lithok", "strat"], lazy=True,
     )
@@ -460,10 +504,24 @@ def geotop_section(bbox: tuple, xs: np.ndarray, ys: np.ndarray, options: dict) -
 def regis_section(bbox: tuple, xs: np.ndarray, ys: np.ndarray, options: dict) -> dict:
     """Use xarray for REGIS: installed GeoST 0.4 has no REGIS reader."""
     path = Path(os.environ.get("REGIS_PATH", REGIS_PATH))
-    source = str(path) if path.is_file() else REGIS_URL
-    warnings = [] if path.is_file() else [f"Local REGIS file unavailable ({path}); using public OPeNDAP."]
+    warnings = []
+    source = REGIS_URL
+    if not path.is_file():
+        warnings.append(f"Local REGIS file unavailable ({path}); using public OPeNDAP.")
+    else:
+        extent = local_dataset_extent(str(path))
+        if extent is None:
+            warnings.append(f"Could not determine the local REGIS file's regional extent ({path}); using public OPeNDAP.")
+        elif not bbox_within_extent(bbox, extent):
+            warnings.append(
+                "Requested area falls outside the local REGIS file's regional extent "
+                f"(RD x {extent[0]:.0f}-{extent[2]:.0f} m, y {extent[1]:.0f}-{extent[3]:.0f} m); "
+                "using public OPeNDAP for this request."
+            )
+        else:
+            source = str(path)
     with xr.open_dataset(
-        source, engine=None if path.is_file() else "pydap", decode_timedelta=False,
+        source, engine=None if source != REGIS_URL else "pydap", decode_timedelta=False,
     ) as full:
         bottom_name = "bottom" if "bottom" in full else "bot"
         for variable in ["top", bottom_name]:

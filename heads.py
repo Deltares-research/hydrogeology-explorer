@@ -18,7 +18,10 @@ from requests.adapters import HTTPAdapter
 from shapely.geometry import LineString, Point
 from urllib3.util.retry import Retry
 
-from borelogs import MAP_TILE_SIZE_M, SOURCE, finite_number, map_extent, map_tiles, parse_characteristics, review_status
+from borelogs import (
+    MAP_TILE_SIZE_M, MAX_PARALLEL_LOCATION_REQUESTS, SOURCE, finite_number, map_extent, map_line, map_tiles,
+    parse_characteristics, review_status,
+)
 from geology_section import TO_WGS, map_trace, validate_request
 
 LOGGER = logging.getLogger(__name__)
@@ -145,18 +148,39 @@ def well_tile(session: requests.Session, tile: tuple) -> list[dict]:
     return found
 
 
-def search_recent_locations(bbox: tuple, line: LineString | None = None, buffer: float | None = None) -> dict:
+def search_recent_locations(
+    bbox: tuple, line: LineString | None = None, buffer: float | None = None,
+    priority_line: LineString | None = None, priority_buffer: float | None = None,
+) -> dict:
     """Search wells, then GLD period metadata; never download observations here."""
     wells, failures = {}, []
-    with requests.Session() as session:
-        xmin, ymin, xmax, ymax = bbox
-        aligned = tuple(float(value) for value in (
-            np.floor(xmin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.floor(ymin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
-            np.ceil(xmax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.ceil(ymax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
-        ))
-        for tile in map_tiles(aligned):
+    xmin, ymin, xmax, ymax = bbox
+    aligned = tuple(float(value) for value in (
+        np.floor(xmin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.floor(ymin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
+        np.ceil(xmax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.ceil(ymax / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
+    ))
+    # If the visible extent needs more tiles than the BRO search limit allows, prioritise tiles
+    # actually within the observation buffer of the selected line's true corridor (explicit
+    # priority_line/priority_buffer, or derived from line/buffer when both are given, not the
+    # line's bounding box) so it still gets searched, leaving the rest of the map unsearched
+    # rather than failing the whole request.
+    if priority_line is None and line is not None and buffer is not None:
+        priority_line, priority_buffer = line, buffer
+    tiles, tiles_truncated = map_tiles(aligned, priority_line, priority_buffer)
+
+    def fetch(tile):
+        # A separate session per task: requests.Session is not safe to share across threads.
+        with requests.Session() as session:
+            return well_tile(session, tile)
+
+    # Tiles are searched concurrently (bounded), so visiting a newly uncached area does not
+    # wait on each tile in turn.
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_LOCATION_REQUESTS) as executor:
+        futures = {executor.submit(fetch, tile): tile for tile in tiles}
+        for future in as_completed(futures):
+            tile = futures[future]
             try:
-                for well in well_tile(session, tile):
+                for well in future.result():
                     x, y = well["x_rd"], well["y_rd"]
                     if not (xmin <= x <= xmax and ymin <= y <= ymax):
                         continue
@@ -192,27 +216,46 @@ def search_recent_locations(bbox: tuple, line: LineString | None = None, buffer:
                 LOGGER.exception("BRO groundwater metadata failed for %s", well["id"])
                 failures.append({"id": well["id"], "error": f"{type(error).__name__}: {error}"})
     locations.sort(key=lambda location: (location["well_id"], location["tube_nr"]))
+    warnings = [
+        "Map availability is based on BRO dossier observation-period metadata overlapping 2000-present, "
+        "not the well registration date. Gaps or missing values can still produce an empty recent series.",
+        "Metadata only: no groundwater head observations have been downloaded for these map locations.",
+        "Registered dossiers without research dates have no declared measurements and are excluded.",
+        "Well locations and complete availability metadata are cached on disk until manually refreshed, "
+        "including across server restarts. They may be outdated; per-location retrieval times are exported. "
+        "Failed metadata lookups are retried, not cached.",
+    ]
+    if tiles_truncated:
+        warnings.append(
+            "The visible map extent needed more area tiles than the BRO search limit allows; "
+            "prioritising the selected line's search corridor, the rest of the visible extent "
+            "was not searched. Zoom in to search the full visible extent."
+        )
     return {
         "status": "partial" if locations and failures else "error" if failures else "ok",
         "source": GM, "created": datetime.now(timezone.utc).isoformat(),
         "period_start": START.isoformat(), "period_end": datetime.now(timezone.utc).isoformat(),
         "crs": "EPSG:28992", "locations": locations, "failures": failures,
-        "searched_wells": len(wells),
-        "warnings": [
-            "Map availability is based on BRO dossier observation-period metadata overlapping 2000-present, "
-            "not the well registration date. Gaps or missing values can still produce an empty recent series.",
-            "Metadata only: no groundwater head observations have been downloaded for these map locations.",
-            "Registered dossiers without research dates have no declared measurements and are excluded.",
-            "Well locations and complete availability metadata are cached on disk until manually refreshed, "
-            "including across server restarts. They may be outdated; per-location retrieval times are exported. "
-            "Failed metadata lookups are retried, not cached.",
-        ],
+        "searched_wells": len(wells), "tiles_truncated": tiles_truncated,
+        "warnings": warnings,
     }
 
 
 def retrieve_head_locations(payload: dict) -> dict:
     _, bbox = map_extent(payload)
-    return search_recent_locations(bbox)
+    # Only used to prioritise the BRO search's area tiles when the visible map extent is too
+    # large to search in full; it never filters which locations are returned on the map.
+    priority_line = priority_buffer = None
+    try:
+        priority_line, _ = map_line(payload.get("coordinates"))
+        buffer = payload.get("buffer_m")
+        if priority_line is not None and isinstance(buffer, (int, float)) and not isinstance(buffer, bool) and np.isfinite(buffer):
+            priority_buffer = buffer
+        else:
+            priority_line = None
+    except ValueError:
+        priority_line = priority_buffer = None
+    return search_recent_locations(bbox, priority_line=priority_line, priority_buffer=priority_buffer)
 
 
 def refresh_head_cache(payload: dict) -> dict:

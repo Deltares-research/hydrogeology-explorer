@@ -13,7 +13,7 @@ import numpy as np
 import xarray as xr
 import geopandas as gpd
 import pandas as pd
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 
 import borelogs
 import geology_section as geology
@@ -48,14 +48,14 @@ def voxel_dataset():
     )
 
 
-def borehole_collection(identifier="BHR_TEST", x=92841, y=475148, datum="NAP", surface=2.0):
+def borehole_collection(identifier="BHR_TEST", x=92841, y=475148, datum="NAP", surface=2.0, soil_field="geotechnicalSoilName"):
     header = gpd.GeoDataFrame(
         {"nr": [identifier], "x": [x], "y": [y], "surface": [surface], "vertical_datum": [datum]},
         geometry=gpd.points_from_xy([x], [y]), crs=28992,
     )
     data = pd.DataFrame({
         "nr": [identifier] * 3, "top": [0.0, 1.0, 3.0], "bottom": [1.0, 3.0, 5.0],
-        "geotechnicalSoilName": ["sterkZandigeKlei", "matigSiltigZand", None],
+        soil_field: ["sterkZandigeKlei", "matigSiltigZand", None],
     })
     return SimpleNamespace(header=header, data=data, has_inclined=False)
 
@@ -132,12 +132,13 @@ class BorelogTests(unittest.TestCase):
         }
         def api_factory():
             return SimpleNamespace(session=SimpleNamespace(close=lambda: None))
+        ids = {"BHR-G": "1", "BHR-GT": "2", "BHR-P": "3"}
         def search(_api, _bbox, object_type, line, buffer, include_outside_corridor=False):
             self.assertIsNotNone(line)
             self.assertEqual(buffer, 250)
             self.assertTrue(include_outside_corridor)
             return ([{
-                "id": f"BHR00000000000{1 if object_type == 'BHR-G' else 2}",
+                "id": f"BHR00000000000{ids[object_type]}",
                 "object_type": object_type, "x_rd": 92841, "y_rd": 476148,
                 "longitude": 4.4, "latitude": 52.1, "under_review": True,
                 "distance_m": 500, "offset_m": 1000,
@@ -146,11 +147,31 @@ class BorelogTests(unittest.TestCase):
             borelogs, "search_locations", side_effect=search,
         ), patch.object(borelogs.geost, "bro_api_read") as read:
             result = borelogs.retrieve_locations({**request_payload(), "bounds": bounds})
-        self.assertEqual(len(result["locations"]), 2)
+        self.assertEqual(len(result["locations"]), 3)
         self.assertTrue(all(location["under_review"] for location in result["locations"]))
         self.assertTrue(all(location["offset_m"] == 1000 for location in result["locations"]))
         self.assertEqual(result["boreholes"], [])
         self.assertTrue(result["line_valid"])
+        read.assert_not_called()
+        json.dumps(result, allow_nan=False)
+
+    def test_oversized_map_extent_prioritises_line_corridor_instead_of_failing(self):
+        # The full NL bounding box needs far more than MAX_MAP_TILES (64) 5 km tiles; with a
+        # line selected, the search must still succeed by prioritising its corridor.
+        bounds = {"west": 3.0, "south": 50.5, "east": 7.5, "north": 54.0}
+        def api_factory():
+            return SimpleNamespace(session=SimpleNamespace(close=lambda: None))
+        with patch.object(borelogs.geost.bro, "BroApi", side_effect=api_factory), patch.object(
+            borelogs, "search_locations", return_value=([], 0),
+        ) as search, patch.object(borelogs.geost, "bro_api_read") as read:
+            result = borelogs.retrieve_locations({**request_payload(), "bounds": bounds})
+        self.assertNotEqual(result["status"], "error")
+        self.assertTrue(result["tiles_truncated"])
+        self.assertTrue(all(
+            "prioritising the selected line's search corridor" in " ".join(source["warnings"])
+            for source in result["sources"]
+        ))
+        self.assertLessEqual(search.call_count, len(borelogs.SOIL_FIELDS) * borelogs.MAX_MAP_TILES)
         read.assert_not_called()
         json.dumps(result, allow_nan=False)
 
@@ -168,17 +189,68 @@ class BorelogTests(unittest.TestCase):
             result = borelogs.retrieve_locations({"bounds": bounds})
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["locations"], [])
-        self.assertEqual([source["matched_ids"] for source in result["sources"]], [0, 0])
+        self.assertEqual([source["matched_ids"] for source in result["sources"]], [0, 0, 0])
         read.assert_not_called()
         json.dumps(result, allow_nan=False)
 
     def test_map_tiles_cover_extent_and_reject_unbounded_search(self):
-        tiles = borelogs.map_tiles((0, 0, 11_000, 6_000))
+        tiles, truncated = borelogs.map_tiles((0, 0, 11_000, 6_000))
         self.assertEqual(len(tiles), 6)
+        self.assertFalse(truncated)
         self.assertEqual(tiles[0], (0, 0, 5_000, 5_000))
         self.assertEqual(tiles[-1], (10_000, 5_000, 11_000, 6_000))
         with self.assertRaisesRegex(ValueError, "zoom in"):
             borelogs.map_tiles((0, 0, 50_000, 50_000))
+
+    def test_map_tiles_prioritises_priority_line_corridor_when_too_large(self):
+        # 0,0 to 50000,50000 at 5000 m tiles is a 10x10=100 tile grid, over MAX_MAP_TILES (64).
+        priority_line = LineString([(500, 500), (1_000, 1_000)])
+        tiles, truncated = borelogs.map_tiles((0, 0, 50_000, 50_000), priority_line, 10)
+        self.assertTrue(truncated)
+        self.assertEqual(len(tiles), borelogs.MAX_MAP_TILES)
+        self.assertEqual(tiles[0], (0, 0, 5_000, 5_000), "The prioritised tile must come first.")
+        full_diagonal = LineString([(0, 0), (50_000, 50_000)])
+        with self.assertRaisesRegex(ValueError, "search corridor alone"):
+            borelogs.map_tiles((0, 0, 50_000, 50_000), full_diagonal, 25_000)
+
+    def test_map_tiles_priority_uses_true_line_distance_not_bounding_box(self):
+        # A diagonal line's bounding box can cover almost the entire oversized extent even
+        # though the real, buffered corridor along the line is a thin strip; only tiles
+        # actually within the buffer of the line itself may be prioritised, not every tile
+        # inside the line's bounding box (which previously caused long diagonal lines to fail
+        # outright even when their true corridor easily fit within MAX_MAP_TILES). The 10x10
+        # grid still exceeds MAX_MAP_TILES overall, so truncation of the rest of the extent is
+        # still expected - the regression is specifically that the corridor itself must not be
+        # treated as needing the whole bounding box.
+        diagonal_line = LineString([(0, 0), (50_000, 50_000)])
+        tiles, truncated = borelogs.map_tiles((0, 0, 50_000, 50_000), diagonal_line, 250)
+        self.assertTrue(truncated)
+        near_line_tiles = [tile for tile in tiles if box(*tile).distance(diagonal_line) <= 250]
+        self.assertLess(len(near_line_tiles), borelogs.MAX_MAP_TILES, "The true corridor must be far smaller than its bounding box.")
+        start_tile, end_tile = (0, 0, 5_000, 5_000), (45_000, 45_000, 50_000, 50_000)
+        self.assertIn(start_tile, tiles, "Tiles near the line's start must be prioritised.")
+        self.assertIn(end_tile, tiles, "Tiles near the line's end must also be prioritised, not just its start corner.")
+        far_corner = (45_000, 0, 50_000, 5_000)
+        self.assertNotIn(far_corner, tiles, "A tile far from the line but inside its bounding box must not be prioritised.")
+
+    def test_map_line_has_no_maximum_length_or_bounding_box_cap(self):
+        # Corridor offset/distance display may still use a long, wide-bounding-box line; only
+        # the borehole/head map-extent tile search has its own, independent size limit.
+        line, valid = borelogs.map_line([[4.0, 51.0], [7.0, 51.0], [7.0, 53.5]])
+        self.assertTrue(valid)
+        self.assertGreater(line.length, 100_000)
+        short_line, short_valid = borelogs.map_line([[4.5, 52.1], [4.50089, 52.1]])
+        self.assertFalse(short_valid)
+
+    def test_map_line_accepts_many_vertex_lines_up_to_the_raised_cap(self):
+        # A long, meaningfully bent transect needs more than the historical 30-vertex cap;
+        # locations searches must not silently lose their corridor once a line exceeds it.
+        many_vertices = [[4.0 + i * 0.001, 51.0 + i * 0.001] for i in range(50)]
+        line, valid = borelogs.map_line(many_vertices)
+        self.assertTrue(valid)
+        self.assertEqual(len(line.coords), 50)
+        with self.assertRaisesRegex(ValueError, f"2 to {geology.MAX_LINE_VERTICES} vertices"):
+            borelogs.map_line([[4.0, 51.0]] * (geology.MAX_LINE_VERTICES + 1))
 
     def test_characteristics_latitude_longitude_axis_and_corridor(self):
         lon, lat = geology.TO_WGS.transform(92841, 475148)
@@ -207,6 +279,20 @@ class BorelogTests(unittest.TestCase):
         for key, value in [("id", "invalid"), ("object_type", "CPT"), ("buffer_m", 999)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 borelogs.retrieve_borehole({**payload, key: value})
+
+    def test_bhr_p_soil_boreholes_use_standard_soil_name_and_bhrp_schema(self):
+        # BHR-P (bodemkundig/soil-survey boreholes) use a different soil-classification field
+        # and XML schema than BHR-G/BHR-GT; both must be dispatched correctly by object_type.
+        collection = borehole_collection("BHR000000000003", soil_field="standardSoilName")
+        records, warnings = borelogs.normalize_collection(collection, "BHR-P", self.line, 250)
+        self.assertEqual(warnings, [])
+        self.assertEqual(records[0]["intervals"][0]["classification_field"], "standardSoilName")
+        self.assertEqual(records[0]["intervals"][0]["lithology"], "sterkZandigeKlei")
+        payload = {**request_payload(), "id": "BHR000000000003", "object_type": "BHR-P"}
+        with patch.object(borelogs.geost, "bro_api_read", return_value=collection) as reader:
+            result = borelogs.retrieve_borehole(payload)
+        self.assertEqual(result["borehole"]["object_type"], "BHR-P")
+        self.assertIn("standardSoilName", str(reader.call_args.kwargs["schema"]))
 
     def test_in_onderzoek_status_preserved_in_search_and_logs(self):
         xml = """<response><responseType>dispatch</responseType><numberOfDocuments>3</numberOfDocuments>{}</response>"""
@@ -299,11 +385,28 @@ class SectionTests(unittest.TestCase):
             {**request_payload(), "bottom": 20, "top": 20},
             {**request_payload(), "top": float("inf")},
             {**request_payload(), "bottom": "deep"},
-            {"coordinates": [[4.5, 52.1], [5.5, 52.1]]},
+            {"coordinates": [[4.5, 52.1], [4.50089, 52.1]]},  # Just under the 100 m minimum.
         ]
         for payload in invalid:
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 geology.validate_request(payload)
+
+    def test_long_lines_have_no_maximum_length_or_bounding_box_cap(self):
+        # A bent, ~130 km line spanning a wide bounding box must still validate: location/map
+        # searches may have their own independent extent limits, but line selection must not.
+        line, options = geology.validate_request({
+            "coordinates": [[4.0, 51.0], [7.0, 51.0], [7.0, 53.5]],
+        })
+        self.assertGreater(line.length, 100_000)
+        self.assertEqual(options["top"], 20)
+
+    def test_validate_request_accepts_many_vertex_lines_up_to_the_raised_cap(self):
+        # A long, meaningfully bent transect needs more than the historical 30-vertex cap.
+        many_vertices = [[4.0 + i * 0.001, 51.0 + i * 0.001] for i in range(50)]
+        line, _ = geology.validate_request({"coordinates": many_vertices})
+        self.assertEqual(len(line.coords), 50)
+        with self.assertRaisesRegex(ValueError, f"2 to {geology.MAX_LINE_VERTICES} vertices"):
+            geology.validate_request({"coordinates": [[4.0 + i * 0.0001, 51.0] for i in range(geology.MAX_LINE_VERTICES + 1)]})
 
     def test_nearest_sampling_descending_axis_and_outside_mask(self):
         ds = voxel_dataset()
@@ -388,6 +491,69 @@ class SectionTests(unittest.TestCase):
         })
         self.assertFalse(result["hydraulic_coverage"]["kv"]["present"])
         json.dumps(result, allow_nan=False)
+
+    def test_regis_uses_local_file_within_its_regional_extent(self):
+        ds = xr.Dataset(
+            {
+                "top": (("layer", "y", "x"), np.zeros((1, 2, 2))),
+                "bottom": (("layer", "y", "x"), np.full((1, 2, 2), -20.)),
+            },
+            coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
+        )
+        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+            geology, "local_dataset_extent", return_value=(0., 300., 300., 600.),
+        ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
+            result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
+        self.assertEqual(opened.call_args.args[0], str(Path(geology.REGIS_PATH)))
+        self.assertIsNone(opened.call_args.kwargs["engine"])
+        self.assertFalse(any("OPeNDAP" in w for w in result["warnings"]))
+
+    def test_regis_falls_back_to_opendap_outside_local_regional_extent(self):
+        ds = xr.Dataset(
+            {
+                "top": (("layer", "y", "x"), np.zeros((1, 2, 2))),
+                "bottom": (("layer", "y", "x"), np.full((1, 2, 2), -20.)),
+            },
+            coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
+        )
+        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+            geology, "local_dataset_extent", return_value=(10_000., 10_000., 10_100., 10_100.),
+        ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
+            result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
+        self.assertEqual(opened.call_args.args[0], geology.REGIS_URL)
+        self.assertEqual(opened.call_args.kwargs["engine"], "pydap")
+        self.assertTrue(any("outside the local REGIS file's regional extent" in w for w in result["warnings"]))
+
+    def test_regis_falls_back_to_opendap_when_extent_unknown(self):
+        ds = xr.Dataset(
+            {
+                "top": (("layer", "y", "x"), np.zeros((1, 2, 2))),
+                "bottom": (("layer", "y", "x"), np.full((1, 2, 2), -20.)),
+            },
+            coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
+        )
+        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+            geology, "local_dataset_extent", return_value=None,
+        ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
+            result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
+        self.assertEqual(opened.call_args.args[0], geology.REGIS_URL)
+        self.assertTrue(any("Could not determine the local REGIS file's regional extent" in w for w in result["warnings"]))
+
+    def test_local_dataset_extent_reads_coordinates_and_handles_failures(self):
+        geology.local_dataset_extent.cache_clear()
+        ds = xr.Dataset(coords={"x": [100., 300., 200.], "y": [500., 400.]})
+        with patch.object(geology.xr, "open_dataset", return_value=ds):
+            self.assertEqual(geology.local_dataset_extent("fixture.nc"), (100., 400., 300., 500.))
+        geology.local_dataset_extent.cache_clear()
+        with patch.object(geology.xr, "open_dataset", side_effect=OSError("boom")):
+            self.assertIsNone(geology.local_dataset_extent("missing.nc"))
+
+    def test_bbox_within_extent_uses_tolerance(self):
+        extent = (0., 0., 100., 100.)
+        self.assertTrue(geology.bbox_within_extent((10, 10, 90, 90), extent))
+        self.assertTrue(geology.bbox_within_extent((-140, -140, 240, 240), extent))
+        self.assertFalse(geology.bbox_within_extent((-200, 10, 90, 90), extent))
+        self.assertFalse(geology.bbox_within_extent((10, 10, 300, 90), extent))
 
     def test_regis_positive_kh_does_not_require_source_kd(self):
         ds = xr.Dataset(
