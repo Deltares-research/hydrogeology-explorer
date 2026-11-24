@@ -182,6 +182,11 @@ class LhmSectionTests(unittest.TestCase):
         cache_patcher = patch.object(lhm_cache, "CACHE_PATH", Path(directory.name) / "lhm.sqlite3")
         cache_patcher.start()
         self.addCleanup(cache_patcher.stop)
+        # Exercise the IDF path with a fake imod, never the real zarr store or source share.
+        for target, value in [("_zarr_dataset", Mock(return_value=None)), ("LHM_DIR", r"C:\fake\lhm")]:
+            source_patcher = patch.object(lhm_model, target, value)
+            source_patcher.start()
+            self.addCleanup(source_patcher.stop)
 
     def request_payload(self, **extra):
         return {"coordinates": [[4.0, 52.0], [4.01, 52.0]], "top": 10.0, "bottom": -10.0, **extra}
@@ -192,13 +197,13 @@ class LhmSectionTests(unittest.TestCase):
         bdgfrf = make_time_layer_array({year: 0.0 for year in years})
         bdgfff = make_time_layer_array({year: 0.0 for year in years})
         head_fresh_by_year = {year: head.sel(time=cftime_year(year), drop=True) + 0.5 for year in years}
-        variables = {"head_zh": head, "conc_zh": conc, "bdgfrf_zh": bdgfrf, "bdgfff_zh": bdgfff}
+        variables = {"head": head, "conc": conc, "bdgfrf": bdgfrf, "bdgfff": bdgfff}
 
         def fake_open(path, use_cftime=False, pattern=None):
             text = str(path)
-            if "head_fresh_zh" in text:
+            if "head_fresh" in text:
                 layer = int(re.search(r"_l(\d+)_\d{14}_l\d+\.idf$", text).group(1))
-                year_match = re.search(r"head_zh_(\d{4})01010000_l", text)
+                year_match = re.search(r"head_(\d{4})01010000_l", text)
                 year = int(year_match.group(1)) if year_match else None
                 if year not in head_fresh_by_year or layer not in head_fresh_by_year[year].layer.values:
                     raise FileNotFoundError(path)
@@ -291,9 +296,23 @@ class LhmSectionTests(unittest.TestCase):
         self.assertIn("No LHM layer is active", result["error"])
 
 
+class ClipToLineTests(unittest.TestCase):
+    def test_clips_to_line_bounds_plus_margin_for_descending_y(self):
+        x = np.arange(0.0, 10_000.0, 250.0)
+        y = x[::-1]
+        da = xr.DataArray(np.zeros((2, len(y), len(x))), dims=("layer", "y", "x"),
+                          coords={"layer": [1, 2], "y": y, "x": x})
+        clipped = lhm_model.clip_to_line(da, LineString([(4000, 5000), (6000, 5500)]), margin_m=500)
+        self.assertEqual(float(clipped.x.min()), 3500.0)
+        self.assertEqual(float(clipped.x.max()), 6500.0)
+        self.assertEqual(float(clipped.y.max()), 6000.0, "Descending y must still select the right range.")
+        self.assertEqual(float(clipped.y.min()), 4500.0)
+        self.assertEqual(clipped.sizes["layer"], 2)
+
+
 def _variable_from_path(path):
     text = str(path)
-    for name in ["head_zh", "conc_zh", "bdgfrf_zh", "bdgfff_zh"]:
+    for name in ["head", "conc", "bdgfrf", "bdgfff"]:
         if f"\\{name}\\" in text:
             return name
     raise AssertionError(f"Unrecognised fake IDF path: {text}")
@@ -321,7 +340,7 @@ class ZarrPreferenceTests(unittest.TestCase):
             self.assertIsNone(lhm_model._zarr_dataset())
 
     def test_present_store_is_opened_once_and_cached(self):
-        fake_dataset = xr.Dataset({"head_zh": (("time", "layer", "y", "x"), np.zeros((1, 1, 1, 1)))})
+        fake_dataset = xr.Dataset({"head": (("time", "layer", "y", "x"), np.zeros((1, 1, 1, 1)))})
         self.zarr_path.mkdir()
         with patch.object(lhm_model.xr, "open_zarr", return_value=fake_dataset) as opener:
             first = lhm_model._zarr_dataset()
@@ -336,28 +355,28 @@ class ZarrPreferenceTests(unittest.TestCase):
             self.assertIsNone(lhm_model._zarr_dataset(), "A present but unreadable store must fall back, not raise.")
 
     def test_open_layers_prefers_zarr_variable_when_present(self):
-        fake_dataset = xr.Dataset({"head_zh": make_time_layer_array({2000: 1.0, 2020: 2.0})})
+        fake_dataset = xr.Dataset({"head": make_time_layer_array({2000: 1.0, 2020: 2.0})})
         with patch.object(lhm_model, "_zarr_dataset", return_value=fake_dataset), patch.object(
             lhm_model, "_open_layers_idf", side_effect=AssertionError("Must not read IDFs when zarr has this variable"),
         ):
-            selected, resolved_year, years = lhm_model.open_layers("head_zh", "head_zh", 2020)
+            selected, resolved_year, years = lhm_model.open_layers("head", "head", 2020)
         self.assertEqual(resolved_year, 2020)
         self.assertEqual(years, [2000, 2020])
         self.assertTrue((selected.values == 2.0).all())
 
     def test_open_layers_falls_back_to_idf_when_variable_absent_from_zarr(self):
-        fake_dataset = xr.Dataset({"conc_zh": make_time_layer_array({2020: 0.2})})
+        fake_dataset = xr.Dataset({"conc": make_time_layer_array({2020: 0.2})})
         sentinel = make_time_layer_array({2020: 9.0})
         with patch.object(lhm_model, "_zarr_dataset", return_value=fake_dataset), patch.object(
             lhm_model, "_open_layers_idf", return_value=sentinel,
         ) as idf_reader:
-            selected, resolved_year, _ = lhm_model.open_layers("head_zh", "head_zh", 2020)
+            selected, resolved_year, _ = lhm_model.open_layers("head", "head", 2020)
         self.assertEqual(resolved_year, 2020)
         self.assertTrue((selected.values == 9.0).all())
-        idf_reader.assert_called_once_with("head_zh", "head_zh")
+        idf_reader.assert_called_once_with("head", "head")
 
     def test_open_head_fresh_prefers_zarr_and_selects_requested_layers(self):
-        fake_dataset = xr.Dataset({"head_fresh_zh": make_time_layer_array(
+        fake_dataset = xr.Dataset({"head_fresh": make_time_layer_array(
             {2020: 1.0}, layers=(1, 2, 3),
         )})
         with patch.object(lhm_model, "_zarr_dataset", return_value=fake_dataset), patch.object(
@@ -371,7 +390,7 @@ class ZarrPreferenceTests(unittest.TestCase):
         fake_dataset = xr.Dataset({
             "top": (("layer", "y", "x"), np.ones((1, 1, 1))),
             "bot": (("layer", "y", "x"), np.zeros((1, 1, 1))),
-            "head_zh": (("layer", "y", "x"), np.full((1, 1, 1), 5.0)),
+            "head": (("layer", "y", "x"), np.full((1, 1, 1), 5.0)),
         })
         lhm_model.layer_geometry.cache_clear()
         self.addCleanup(lhm_model.layer_geometry.cache_clear)
@@ -382,7 +401,7 @@ class ZarrPreferenceTests(unittest.TestCase):
         self.assertEqual(set(result.data_vars), {"top", "bot"}, "Only top/bot must be exposed, not unrelated variables.")
 
     def test_layer_geometry_falls_back_to_netcdf_when_zarr_lacks_top_bot(self):
-        fake_dataset = xr.Dataset({"head_zh": (("layer", "y", "x"), np.zeros((1, 1, 1)))})
+        fake_dataset = xr.Dataset({"head": (("layer", "y", "x"), np.zeros((1, 1, 1)))})
         sentinel = xr.Dataset({"top": (("layer", "y", "x"), np.ones((1, 1, 1)))})
         lhm_model.layer_geometry.cache_clear()
         self.addCleanup(lhm_model.layer_geometry.cache_clear)
@@ -396,11 +415,11 @@ class ZarrPreferenceTests(unittest.TestCase):
         self.zarr_path.mkdir()
         ds = make_layer_geometry(top_by_layer={1: 10.0}, bot_by_layer={1: 0.0})
         fake_dataset = xr.Dataset({
-            "head_zh": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
-            "conc_zh": make_time_layer_array({2020: .1}, layers=(1,), y=(0.0,), x=(0.0,)),
-            "head_fresh_zh": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
-            "bdgfrf_zh": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
-            "bdgfff_zh": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
+            "head": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
+            "conc": make_time_layer_array({2020: .1}, layers=(1,), y=(0.0,), x=(0.0,)),
+            "head_fresh": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
+            "bdgfrf": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
+            "bdgfff": make_time_layer_array({2020: 1.0}, layers=(1,), y=(0.0,), x=(0.0,)),
         })
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(lhm_model, "layer_geometry", return_value=ds), patch.object(

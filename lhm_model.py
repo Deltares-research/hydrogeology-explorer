@@ -76,7 +76,13 @@ def _imod():
 
 
 def lhm_dir() -> Path:
-    return Path(os.environ.get("LHM_DIR", LHM_DIR))
+    configured = os.environ.get("LHM_DIR") or LHM_DIR
+    if not configured:
+        raise FileNotFoundError(
+            "No LHM source IDF directory is configured (LHM_DIR) and the zarr store does not provide "
+            "this variable; set LHM_DIR or (re)create the zarr store with convert_lhm_to_zarr.py."
+        )
+    return Path(configured)
 
 
 def topbot_path() -> Path:
@@ -157,9 +163,9 @@ def open_layers(folder: str, prefix: str, year: int) -> tuple[xr.DataArray, int,
     the IDFs otherwise.
     """
     zarr_ds = _zarr_dataset()
-    # if zarr_ds is not None and prefix in zarr_ds.data_vars:
-    return select_year(zarr_ds[prefix], year)
-    # return select_year(_open_layers_idf(folder, prefix), year)
+    if zarr_ds is not None and prefix in zarr_ds.data_vars:
+        return select_year(zarr_ds[prefix], year)
+    return select_year(_open_layers_idf(folder, prefix), year)
 
 
 def _open_layers_idf(folder: str, prefix: str) -> xr.DataArray:
@@ -250,6 +256,19 @@ def sample_variable(da: xr.DataArray, xs: np.ndarray, ys: np.ndarray, layers: np
         da = da.sel(layer=layers)
     selected = da.sel(x=xr.DataArray(xs, dims="sample"), y=xr.DataArray(ys, dims="sample"), method="nearest")
     return np.asarray(selected.transpose("sample", "layer"), dtype=float)
+
+
+def clip_to_line(da: xr.DataArray, line: LineString, margin_m: float = 1000.0) -> xr.DataArray:
+    """Restrict a (.., y, x) grid to the line's bounding box plus a margin, so imod's cell
+    traversal only touches nearby cells instead of the whole country. Handles both ascending
+    and descending (the usual IDF/raster ordering) coordinate axes.
+    """
+    xmin, ymin, xmax, ymax = line.bounds
+    indexers = {}
+    for axis, lower, upper in [("x", xmin - margin_m, xmax + margin_m), ("y", ymin - margin_m, ymax + margin_m)]:
+        values = da[axis].values
+        indexers[axis] = slice(lower, upper) if values[0] <= values[-1] else slice(upper, lower)
+    return da.sel(**indexers)
 
 
 def cross_section_streamfunction(frf: xr.DataArray, fff: xr.DataArray, line: LineString):
@@ -394,7 +413,7 @@ def _lhm_section_uncached(payload: dict) -> dict:
     try:
         frf_da, _, _ = open_layers(BDGFRF_VAR, BDGFRF_VAR, resolved_year)
         fff_da, _, _ = open_layers(BDGFFF_VAR, BDGFFF_VAR, resolved_year)
-        sf = cross_section_streamfunction(frf_da, fff_da, line)
+        sf = cross_section_streamfunction(clip_to_line(frf_da, line), clip_to_line(fff_da, line), line)
         streamlines = streamlines_from_streamfunction(sf, ds, line, options)
     except Exception as error:
         streamlines = []
@@ -424,16 +443,19 @@ def lhm_section(payload: dict) -> dict:
         requested_year = parse_year(payload)
     except ValueError as error:
         return {"status": "error", "error": str(error)}
-    # key = json.dumps({
-    #     "coordinates": list(map(list, line.coords)), "top": options["top"], "bottom": options["bottom"],
-    #     "year": requested_year, "source": str(lhm_dir()), "topbot": str(topbot_path()),
-    # }, sort_keys=True)
-    # cached, retrieved, generation = lhm_cache.load("section", key)
-    # if cached is not None:
-    #     return {**cached, "retrieved_at": retrieved, "from_cache": True}
+    # Keyed on the store actually read (zarr or IDF directory), so switching sources never
+    # reuses a result computed from the other one.
+    source = str(zarr_dir()) if _zarr_dataset() is not None else str(os.environ.get("LHM_DIR") or LHM_DIR)
+    key = json.dumps({
+        "coordinates": list(map(list, line.coords)), "top": options["top"], "bottom": options["bottom"],
+        "year": requested_year, "source": source, "topbot": str(topbot_path()),
+    }, sort_keys=True)
+    cached, retrieved, generation = lhm_cache.load("section", key)
+    if isinstance(cached, dict):
+        return {**cached, "retrieved_at": retrieved, "from_cache": True}
     result = _lhm_section_uncached(payload)
     retrieved = datetime.now(timezone.utc).isoformat()
-    # if result.get("status") == "ok":
-    #     lhm_cache.store("section", key, result, retrieved, generation)
+    if result.get("status") == "ok":
+        lhm_cache.store("section", key, result, retrieved, generation)
     return {**result, "retrieved_at": retrieved, "from_cache": False}
 

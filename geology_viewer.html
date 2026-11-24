@@ -32,6 +32,9 @@
     .warning { color: #7d5411; background: #fff7e7; padding: 10px 14px; border-radius: 6px; }
     .badge { display: inline-block; font-size: 12px; padding: 5px 8px; background: #e6f4f2; border-radius: 5px; }
     .chart { width: 100%; height: auto; display: block; }
+    #section-tooltip { position: fixed; z-index: 1000; pointer-events: none; max-width: 480px; white-space: pre-line;
+      background: #fff; border: 1px solid #94a3b8; border-radius: 4px; padding: 5px 7px; font-size: 12px;
+      box-shadow: 0 2px 6px rgba(15,23,42,.18); }
     .section-layout { display: grid; grid-template-columns: minmax(0,1fr) 250px; gap: 14px; align-items: start; }
     .locator { position: sticky; top: 12px; }
     #section-map { height: 230px; border: 1px solid #aac0c7; border-radius: 8px; }
@@ -156,6 +159,7 @@
     <p class="muted">LHM mode shows the LHM4.1-ZZ transient fresh-salt model run for a selected year (LHM year): colour by chloride, freshwater head or head; thin grey lines are flow-direction streamlines (not particle travel paths). Hover a cell for all three values and layer bounds. Where BRO heads are also loaded, every loaded screen is shown as a blue bar, as in the lithology/stratigraphy section; a hollow triangle additionally compares the nearest LHM layer's head at that screen where one exists at that depth.</p>
     <div class="section-layout">
       <div id="combined-chart"></div>
+      <div id="section-tooltip" role="tooltip" hidden></div>
       <aside class="locator">
         <h3>Profile location</h3>
         <div id="section-map" aria-label="Miniature map showing profile cursor position"></div>
@@ -318,11 +322,14 @@ async function requestData(endpoint,payload,onProgress=()=>{},isCurrent=()=>true
   let response=await fetchJSON(endpoint,{method:"POST",
     headers:{"Content-Type":"application/json","Prefer":"respond-async"},body:JSON.stringify(payload)});
   const started=Date.now();
+  // Poll quickly at first (cached/fast results show almost immediately), backing off to 1 s.
+  let delay=150;
   while(response.status===202){
     const identifier=response.data.job_id;
     if(typeof identifier!=="string"||!/^[a-f0-9]{32}$/.test(identifier))throw Error("Server returned an invalid background query ID.");
     onProgress(`${response.data.status}; ${Math.round((Date.now()-started)/1000)} s`);
-    await new Promise(resolve=>setTimeout(resolve,1000));
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    delay=Math.min(1000,delay*1.5);
     response=await fetchJSON(`/api/jobs/${identifier}`);
   }
   if(!isCurrent())throw new DOMException("Selection changed","AbortError");
@@ -456,6 +463,7 @@ function chartFrame(target,title,section=report) {
 function hideSectionPointer() {
   if(sectionPointer&&map)map.removeLayer(sectionPointer);
   if(miniPointer&&miniMap)miniMap.removeLayer(miniPointer);
+  $("section-tooltip").hidden=true;
   $("section-cursor").textContent="Move over the section to inspect a position.";
   $("locator-status").textContent="Move over the section: red crosshair = last inspected position along the line.";
 }
@@ -485,7 +493,28 @@ function zoomSection(factor,fx=.5,fy=.5) {
 $("section-in").onclick=()=>zoomSection(.5);
 $("section-out").onclick=()=>zoomSection(2);
 $("section-reset").onclick=()=>resetSectionView();
-function wireSectionPointer(svg,view,section) {
+// Wheel events arrive much faster than a section can be redrawn; they are combined into one
+// zoom (multiplied factors, latest pointer anchor) per animation frame.
+let pendingWheelZoom=null;
+function queueWheelZoom(factor,fx,fy) {
+  const first=!pendingWheelZoom;
+  pendingWheelZoom={factor:(pendingWheelZoom?.factor??1)*factor,fx,fy};
+  if(first)requestAnimationFrame(()=>{
+    const zoom=pendingWheelZoom;pendingWheelZoom=null;
+    if(zoom)zoomSection(zoom.factor,zoom.fx,zoom.fy);
+  });
+}
+function showCellTooltip(text,event) {
+  const tip=$("section-tooltip");
+  if(!text){tip.hidden=true;return;}
+  tip.textContent=text;tip.hidden=false;
+  // Keep the tooltip on screen: flip to the left of the pointer near the right edge.
+  const flip=event.clientX>(globalThis.innerWidth||Infinity)-500;
+  tip.style.left=flip?"":`${event.clientX+14}px`;
+  tip.style.right=flip?`${(globalThis.innerWidth||0)-event.clientX+14}px`:"";
+  tip.style.top=`${event.clientY+14}px`;
+}
+function wireSectionPointer(svg,view,section,cellTooltip=null) {
   svg.style.touchAction="none";svg.style.cursor="crosshair";
   const point=event=>{
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
@@ -496,7 +525,7 @@ function wireSectionPointer(svg,view,section) {
   let drag=null;
   svg.addEventListener("wheel",event=>{
     const p=point(event);if(p.fx<0||p.fx>1||p.fy<0||p.fy>1)return;
-    event.preventDefault();zoomSection(event.deltaY<0?.8:1.25,p.fx,p.fy);
+    event.preventDefault();queueWheelZoom(event.deltaY<0?.8:1.25,p.fx,p.fy);
   },{passive:false});
   svg.addEventListener("pointerdown",event=>{
     if((event.button!==0&&event.button!==2)||drag)return;
@@ -508,8 +537,12 @@ function wireSectionPointer(svg,view,section) {
   svg.addEventListener("contextmenu",event=>event.preventDefault());
   svg.addEventListener("pointermove",event=>{
     const p=point(event);
-    if(p.fx<0||p.fx>1||p.fy<0||p.fy>1){guide.setAttribute("visibility","hidden");return;}
+    if(p.fx<0||p.fx>1||p.fy<0||p.fy>1){guide.setAttribute("visibility","hidden");showCellTooltip("",event);return;}
     const distance=view.left+p.fx*(view.right-view.left),elevation=view.top-p.fy*(view.top-view.bottom);
+    // Painted model cells have no DOM of their own; boreholes/heads/the resistance strip keep
+    // their own SVG titles, so the cell tooltip is suppressed over them and while dragging.
+    const overOwnTitle=event.target?.closest?.('[data-source="boreholes"],[data-source="heads"],[data-source="cover-resistance-profile"]');
+    showCellTooltip(cellTooltip&&!drag&&!overOwnTitle?cellTooltip(distance,elevation):"",event);
     guide.setAttribute("x1",p.x);guide.setAttribute("x2",p.x);guide.setAttribute("visibility","visible");
     $("section-cursor").textContent=`${(distance/1000).toFixed(3)} km from A | ${elevation.toFixed(2)} m NAP`;
     const trace=section.map_trace;
@@ -540,7 +573,7 @@ function wireSectionPointer(svg,view,section) {
   });
   svg.addEventListener("pointercancel",()=>{drag=null;svg.style.cursor="crosshair";hideSectionPointer();});
   svg.addEventListener("lostpointercapture",()=>{drag=null;svg.style.cursor="crosshair";});
-  svg.addEventListener("pointerleave",()=>{guide.setAttribute("visibility","hidden");});
+  svg.addEventListener("pointerleave",()=>{guide.setAttribute("visibility","hidden");$("section-tooltip").hidden=true;});
 }
 function renderLocator(section) {
   if(!miniMap){
@@ -654,6 +687,75 @@ function sectionData() {
   let length=0;for(let i=1;i<points.length;i++)length+=Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1]);
   return {...boreReport,length_m:length,top:Number($("top").value),bottom:Number($("bottom").value)};
 }
+// Tooltip text for REGIS/GeoTOP cells, built on demand for the hovered cell only (the cells
+// themselves are painted on a canvas, see renderCombined).
+function regisHydraulicParts(layer,i) {
+  const estimates=layer.estimates||{};
+  const parts=[];
+  const tSample=estimates.transmissivity?.selected_window?.samples?.[i];
+  if(Number.isFinite(tSample))parts.push(`T (kh*thickness, window) = ${hydraulicNumber(tSample)} ${estimates.transmissivity.selected_window.units}`);
+  const cSample=estimates.resistance?.selected_window?.samples?.[i];
+  if(Number.isFinite(cSample))parts.push(`c (thickness/kv, window) = ${hydraulicNumber(cSample)} ${estimates.resistance.selected_window.units}`);
+  return parts;
+}
+function regisHydraulicText(layer,i) {
+  const parts=regisHydraulicParts(layer,i);
+  return parts.length?parts.join(" | "):"Transmissivity/resistance not calculated at this position";
+}
+function regisLayersAt(i,elevation) {
+  const regis=report?.regis;
+  if(regis?.status!=="ok")return [];
+  return regis.layers.filter(layer=>{
+    const top=layer.top[i],bottom=layer.bottom[i];
+    return top!==null&&bottom!==null&&elevation<=top&&elevation>=bottom;
+  });
+}
+function regisCellText(layer,i) {
+  return `REGIS ${layer.code}: ${layer.name} | ${layer.hydrogeological_type} | ${layer.bottom[i].toFixed(1)} to ${layer.top[i].toFixed(1)} m NAP | ${regisHydraulicText(layer,i)}`;
+}
+function geotopCellText(i,j,mode) {
+  const section=sectionData(),geotop=report.geotop,labels=geotop[`${mode}_labels`],dz=geotop.resolution[2];
+  const value=geotop[mode][i][j],z=geotop.z[j];
+  const upper=Math.min(section.top,z+dz/2),lower=Math.max(section.bottom,z-dz/2);
+  const stratigraphy=geotop.stratigraphy?.[i]?.[j];
+  const unit=Number.isFinite(stratigraphy)
+    ?`stratigraphic unit ${stratigraphy}: ${geotop.stratigraphy_labels?.[stratigraphy]||"untranslated"}`
+    :"stratigraphic unit unavailable";
+  // Only cross-reference REGIS units where a transmissivity/resistance could actually
+  // be calculated; unclassified complex units (e.g. "mv", "hlc") are excluded here.
+  const regisMatches=regisLayersAt(i,z).map(layer=>({layer,parts:regisHydraulicParts(layer,i)})).filter(m=>m.parts.length);
+  const regisInfo=regisMatches.length
+    ?regisMatches.map(m=>`REGIS ${m.layer.code} (${m.layer.name}, ${m.layer.hydrogeological_type}): ${m.parts.join(" | ")}`).join(" || ")
+    :"No REGIS transmissivity/resistance resolved at this position/elevation.";
+  const coverSamples=geotop.cover_resistance?.resistance?.samples,coverValue=coverSamples?.[i];
+  const coverInfo=coverSamples
+    ?`\nHolocene cover resistance (this position) = ${Number.isFinite(coverValue)?hydraulicNumber(coverValue)+" d":"unavailable (incomplete Holocene kv coverage)"}`
+    :"";
+  return `GeoTOP ${value}: ${labels[value]||"untranslated"}${mode==="lithology"?` | ${unit}`:""} | ${lower.toFixed(1)} to ${upper.toFixed(1)} m NAP | ${(report.distance[i]/1000).toFixed(2)} km\n${regisInfo}${coverInfo}`;
+}
+function sectionIndexAt(distance) {
+  // The sample whose cell (see cellEdges) contains this distance.
+  let low=0,high=report.distance.length-1;
+  while(low<high){const mid=(low+high)>>1;if(cellEdges(mid)[1]<distance)low=mid+1;else high=mid;}
+  return low;
+}
+function modelCellTooltip(distance,elevation,mode) {
+  // The topmost painted cell at this position: a GeoTOP voxel, else the last-drawn REGIS layer.
+  const section=sectionData();
+  if(!report?.distance?.length||distance<0||distance>report.length_m||elevation>section.top||elevation<section.bottom)return "";
+  const i=sectionIndexAt(distance),geotop=report.geotop;
+  if(geotop?.status==="ok"){
+    const dz=geotop.resolution[2],column=geotop[mode]?.[i]||[];
+    for(let j=0;j<column.length;j++)
+      if(column[j]!==null&&Math.abs(geotop.z[j]-elevation)<=dz/2)return geotopCellText(i,j,mode);
+  }
+  const layers=report.regis?.status==="ok"?report.regis.layers:[];
+  for(let k=layers.length-1;k>=0;k--){
+    const top=layers[k].top[i],bottom=layers[k].bottom[i];
+    if(top!==null&&bottom!==null&&elevation<=top&&elevation>=bottom)return regisCellText(layers[k],i);
+  }
+  return "";
+}
 function renderCombined() {
   const section=sectionData();
   $("salinity-controls").hidden=$("mode").value!=="salinity";
@@ -675,31 +777,28 @@ function renderCombined() {
     wireSectionPointer(svg,view,section);renderLocator(section);return;
   }
   const entries=new Map(),layers={};
-  for(const name of ["regis","geotop","boreholes","heads"]){
+  // REGIS and GeoTOP cells (tens of thousands) are painted onto one canvas image; boreholes and
+  // heads stay interactive SVG on top. Cell tooltips are built only for the hovered cell.
+  const cellImage=svgElement("image",{x:70,y:20,width:1030,height:340,preserveAspectRatio:"none","data-source":"model-cells"});
+  svg.append(cellImage);
+  for(const name of ["boreholes","heads"]){
     layers[name]=svgElement("g",{"data-source":name,"clip-path":"url(#section-clip)"});
     svg.append(layers[name]);
   }
   const regis=report?.regis,geotop=report?.geotop;
-  function regisHydraulicParts(layer,i) {
-    const estimates=layer.estimates||{};
-    const parts=[];
-    const tSample=estimates.transmissivity?.selected_window?.samples?.[i];
-    if(Number.isFinite(tSample))parts.push(`T (kh*thickness, window) = ${hydraulicNumber(tSample)} ${estimates.transmissivity.selected_window.units}`);
-    const cSample=estimates.resistance?.selected_window?.samples?.[i];
-    if(Number.isFinite(cSample))parts.push(`c (thickness/kv, window) = ${hydraulicNumber(cSample)} ${estimates.resistance.selected_window.units}`);
-    return parts;
+  const canvas=document.createElement("canvas"),ctx=canvas.getContext?.("2d");
+  // Match the canvas to the displayed size (the SVG scales to its container) for crisp cells.
+  const scale=Math.min(3,Math.max(1,(parent.clientWidth||1120)/1120)*(globalThis.devicePixelRatio||1));
+  if(ctx){
+    canvas.width=Math.ceil(1030*scale);canvas.height=Math.ceil(340*scale);
+    ctx.setTransform(scale,0,0,scale,-70*scale,-20*scale);
   }
-  function regisHydraulicText(layer,i) {
-    const parts=regisHydraulicParts(layer,i);
-    return parts.length?parts.join(" | "):"Transmissivity/resistance not calculated at this position";
-  }
-  function regisLayersAt(i,elevation) {
-    if(regis?.status!=="ok")return [];
-    return regis.layers.filter(layer=>{
-      const top=layer.top[i],bottom=layer.bottom[i];
-      return top!==null&&bottom!==null&&elevation<=top&&elevation>=bottom;
-    });
-  }
+  const seam=1/scale;  // one device pixel of overlap hides anti-aliasing seams between cells
+  const fillCell=(left,right,upper,lower,colour)=>{
+    const x0=px(left),x1=px(right);
+    if(!ctx||x1<70||x0>1100)return;
+    ctx.fillStyle=colour;ctx.fillRect(x0,py(upper),x1-x0+seam,py(lower)-py(upper)+seam);
+  };
   if(regis?.status==="ok")regis.layers.forEach(layer=>{
     const type=layer.hydrogeological_type;
     const colour=mode==="stratigraphy"?unitColour(layer.code):type==="aquifer"?lithColours[6]:type==="aquitard"?lithColours[2]:"#b9c3c8";
@@ -709,37 +808,23 @@ function renderCombined() {
       const upper=Math.min(section.top,top),lower=Math.max(section.bottom,bottom);
       if(upper<=lower)return;
       const [left,right]=cellEdges(i);
-      const rect=svgElement("rect",{x:px(left),y:py(upper),width:px(right)-px(left),height:py(lower)-py(upper),fill:colour});
-      rect.append(svgElement("title",{},`REGIS ${layer.code}: ${layer.name} | ${type} | ${bottom.toFixed(1)} to ${top.toFixed(1)} m NAP | ${regisHydraulicText(layer,i)}`));
-      layers.regis.append(rect);entries.set(label,colour);
+      fillCell(left,right,upper,lower,colour);entries.set(label,colour);
     });
   });
   if(geotop?.status==="ok"){
     const labels=geotop[`${mode}_labels`],dz=geotop.resolution[2];
-    geotop[mode].forEach((column,i)=>column.forEach((value,j)=>{
-      if(value===null)return;
-      const z=geotop.z[j],upper=Math.min(section.top,z+dz/2),lower=Math.max(section.bottom,z-dz/2);
-      if(upper<=lower)return;
-      const [left,right]=cellEdges(i),colour=mode==="lithology"?(lithColours[value]||"#b9c3c8"):unitColour(value);
-      const rect=svgElement("rect",{x:px(left),y:py(upper),width:px(right)-px(left),height:py(lower)-py(upper),fill:colour});
-      const stratigraphy=geotop.stratigraphy?.[i]?.[j];
-      const unit=Number.isFinite(stratigraphy)
-        ?`stratigraphic unit ${stratigraphy}: ${geotop.stratigraphy_labels?.[stratigraphy]||"untranslated"}`
-        :"stratigraphic unit unavailable";
-      // Only cross-reference REGIS units where a transmissivity/resistance could actually
-      // be calculated; unclassified complex units (e.g. "mv", "hlc") are excluded here.
-      const regisMatches=regisLayersAt(i,z).map(layer=>({layer,parts:regisHydraulicParts(layer,i)})).filter(m=>m.parts.length);
-      const regisInfo=regisMatches.length
-        ?regisMatches.map(m=>`REGIS ${m.layer.code} (${m.layer.name}, ${m.layer.hydrogeological_type}): ${m.parts.join(" | ")}`).join(" || ")
-        :"No REGIS transmissivity/resistance resolved at this position/elevation.";
-      const coverSamples=geotop.cover_resistance?.resistance?.samples,coverValue=coverSamples?.[i];
-      const coverInfo=coverSamples
-        ?`\nHolocene cover resistance (this position) = ${Number.isFinite(coverValue)?hydraulicNumber(coverValue)+" d":"unavailable (incomplete Holocene kv coverage)"}`
-        :"";
-      rect.append(svgElement("title",{},`GeoTOP ${value}: ${labels[value]||"untranslated"}${mode==="lithology"?` | ${unit}`:""} | ${lower.toFixed(1)} to ${upper.toFixed(1)} m NAP | ${(report.distance[i]/1000).toFixed(2)} km\n${regisInfo}${coverInfo}`));
-      layers.geotop.append(rect);entries.set(`GeoTOP ${labels[value]||value}`,colour);
-    }));
+    geotop[mode].forEach((column,i)=>{
+      const [left,right]=cellEdges(i);
+      column.forEach((value,j)=>{
+        if(value===null)return;
+        const z=geotop.z[j],upper=Math.min(section.top,z+dz/2),lower=Math.max(section.bottom,z-dz/2);
+        if(upper<=lower)return;
+        const colour=mode==="lithology"?(lithColours[value]||"#b9c3c8"):unitColour(value);
+        fillCell(left,right,upper,lower,colour);entries.set(`GeoTOP ${labels[value]||value}`,colour);
+      });
+    });
   }
+  if(ctx)cellImage.setAttribute("href",canvas.toDataURL());
   const resistanceSamples=geotop?.cover_resistance?.resistance?.samples;
   if(resistanceSamples){
     const finite=resistanceSamples.filter(Number.isFinite),max=finite.length?Math.max(...finite):0;
@@ -792,7 +877,7 @@ function renderCombined() {
     boreReport?`${boreReport.boreholes.length} observed borelogs; ${visible} NAP intervals visible`:"Borelogs not loaded",
     headReport?`${headReport.filters.length} groundwater filters; ${headCount} screens visible`:"Heads not loaded",
   ].join(" | ");
-  wireSectionPointer(svg,view,section);
+  wireSectionPointer(svg,view,section,(distance,elevation)=>modelCellTooltip(distance,elevation,mode));
   renderLocator(section);
 }
 function headColour(value,minimum,maximum) {

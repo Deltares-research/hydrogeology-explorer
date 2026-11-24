@@ -81,6 +81,12 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    so right-button dragging is uninterrupted. **Reset section view** restores the full extent.
    Distance/elevation ticks update with the zoom; source cells are clipped to
    the visible plot, without resampling data or changing the interpretation.
+   In the lithology/stratigraphy view, REGIS and GeoTOP cells are painted as
+   one image (a canvas) rather than tens of thousands of SVG elements, and
+   their tooltip is built only for the cell under the pointer (same text as
+   before), so zooming and panning redraw quickly; rapid mouse-wheel steps are
+   combined into one redraw per frame. Boreholes, heads and the cover
+   resistance strip remain separate elements with their own tooltips.
    Moving over the plot shows a crosshair and a linked red location on both the
    main map and the miniature **Profile location** map beside the section;
    the high-contrast crosshair remains at the last inspected position when
@@ -725,12 +731,27 @@ line or year change since only final results are cached, not the raw grids
 `convert_lhm_to_zarr.py` reads the source IDFs/NetCDF once (across every
 available year) and writes a single, spatially- and time-re-chunked zarr
 store (default ~25 km per spatial chunk side via `--chunk-cells`, one chunk
-per timestep/layer), so a local transect for one year only touches the
-handful of chunks near it, not the whole country or every other year:
+per timestep holding *all* layers of a tile, since a section always needs
+every layer), so a local transect for one year only touches the handful of
+chunks near it, not the whole country or every other year:
 
 ```powershell
 pixi run python convert_lhm_to_zarr.py
 ```
+
+An existing zarr store with an unsuitable layout (e.g. one whole-country
+chunk per layer) can be re-tiled directly, without the source IDFs:
+
+```powershell
+pixi run python convert_lhm_to_zarr.py --rechunk-from C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr.zarr --zarr-dir C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr
+```
+
+The viewer currently reads `lhmzz_kpslr_tiled.zarr`, created this way
+(~3 minutes): an LHM section for a new line or year takes about 1 s, against
+8-14 s with the original whole-country chunks. Before computing streamlines,
+the flux grids are clipped to the line's bounding box plus 1 km, so imod's
+stream-function traversal never touches the rest of the country (identical
+results, verified on real lines).
 
 By default this reads from `LHM_DIR` (the transient run) and writes to
 `C:\data\NHIzoetzout\LHMzz_zarr` (override with `--lhm-dir`/`--zarr-dir`,
@@ -791,10 +812,21 @@ loading). `POST
 
 The application first tries:
 
-- GeoTOP: `C:\data\GEOTOP\geotop.nc`
-- REGIS: `C:\data\REGIS\REGIS.nc`
+- GeoTOP: `C:\data\GEOTOP\geotop_tiled.nc`, then `C:\data\GEOTOP\geotop.nc`
+- REGIS: `C:\data\REGIS\REGIS_tiled.nc`, then `C:\data\REGIS\REGIS.nc`
 
-Override these paths before launching:
+The `*_tiled.nc` files are optional, faster copies written by
+`retile_geology_netcdf.py` (`pixi run python retile_geology_netcdf.py`, run
+once). The originals are chunked for map-style access (REGIS in full-width
+row strips, GeoTOP in full-height column slices), so a cross-section needs to
+decompress whole strips for every sample. The tiled copies hold only the
+variables the viewer reads (REGIS top/bottom/kh/kv/kD/c, GeoTOP
+lithok/strat), with every 50 x 50 cell (5 km) tile and all its layers/depths
+in one chunk. A tiled copy is used only when it exists and covers the
+request; otherwise the original file (and then OPeNDAP) is used as before.
+Override with `GEOTOP_TILED_PATH`/`REGIS_TILED_PATH`.
+
+Override the original paths before launching:
 
 ```powershell
 $env:GEOTOP_PATH = "C:\models\geotop.nc"

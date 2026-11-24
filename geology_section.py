@@ -22,6 +22,10 @@ from hydraulics import cover_resistance, layer_estimates
 LOGGER = logging.getLogger(__name__)
 GEOTOP_PATH = r"C:\data\GEOTOP\geotop.nc"
 REGIS_PATH = r"C:\data\REGIS\REGIS.nc"
+# Spatially tiled copies written by retile_geology_netcdf.py: same data, chunked so a section
+# reads only the tiles along the line. Preferred when present and covering the request.
+GEOTOP_TILED_PATH = r"C:\data\GEOTOP\geotop_tiled.nc"
+REGIS_TILED_PATH = r"C:\data\REGIS\REGIS_tiled.nc"
 GEOTOP_URL = "https://dinodata.nl/opendap/GeoTOP/geotop.nc"
 REGIS_URL = "https://dinodata.nl/opendap/REGIS/REGIS.nc"
 # No cap on line length (see validate_request), but a long, meaningfully bent transect still
@@ -408,8 +412,31 @@ def bbox_within_extent(bbox: tuple, extent: tuple, tolerance_m: float = 150.0) -
     )
 
 
+def model_paths(model: str) -> tuple[Path, Path]:
+    """(original, tiled copy) local paths for "geotop" or "regis", honouring env overrides."""
+    if model == "geotop":
+        return (Path(os.environ.get("GEOTOP_PATH", GEOTOP_PATH)),
+                Path(os.environ.get("GEOTOP_TILED_PATH", GEOTOP_TILED_PATH)))
+    if model == "regis":
+        return (Path(os.environ.get("REGIS_PATH", REGIS_PATH)),
+                Path(os.environ.get("REGIS_TILED_PATH", REGIS_TILED_PATH)))
+    raise ValueError(f"Unknown model {model!r}.")
+
+
+def preferred_local_path(model: str, bbox: tuple) -> Path:
+    """The tiled copy if it exists and covers ``bbox``; otherwise the original local file
+    (whose own availability/extent checks and OPeNDAP fallback are handled by the caller).
+    """
+    original, tiled = model_paths(model)
+    if tiled.is_file():
+        extent = local_dataset_extent(str(tiled))
+        if extent is not None and bbox_within_extent(bbox, extent):
+            return tiled
+    return original
+
+
 def load_geotop(bbox: tuple) -> tuple[xr.Dataset, str, list[str]]:
-    path = Path(os.environ.get("GEOTOP_PATH", GEOTOP_PATH))
+    path = preferred_local_path("geotop", bbox)
     warnings = []
     if not path.is_file():
         warnings.append(f"Local GeoTOP file unavailable ({path}); using public OPeNDAP.")
@@ -503,7 +530,7 @@ def geotop_section(bbox: tuple, xs: np.ndarray, ys: np.ndarray, options: dict) -
 
 def regis_section(bbox: tuple, xs: np.ndarray, ys: np.ndarray, options: dict) -> dict:
     """Use xarray for REGIS: installed GeoST 0.4 has no REGIS reader."""
-    path = Path(os.environ.get("REGIS_PATH", REGIS_PATH))
+    path = preferred_local_path("regis", bbox)
     warnings = []
     source = REGIS_URL
     if not path.is_file():

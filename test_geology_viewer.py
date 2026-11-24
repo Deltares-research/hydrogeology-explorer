@@ -30,6 +30,12 @@ def isolate_geology_cache(test):
     test.addCleanup(patcher.stop)
 
 
+def original_model_path(model, bbox):
+    """Stand-in for preferred_local_path that ignores tiled copies (tests of the original-file /
+    OPeNDAP choice patch Path.is_file globally, which would otherwise "find" a tiled copy)."""
+    return geology.model_paths(model)[0]
+
+
 def request_payload():
     return {
         "coordinates": [list(geology.TO_WGS.transform(x, 475148)) for x in [92341, 93341]],
@@ -500,7 +506,7 @@ class SectionTests(unittest.TestCase):
             },
             coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
         )
-        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+        with patch.object(geology, "preferred_local_path", side_effect=original_model_path), patch.object(geology.Path, "is_file", return_value=True), patch.object(
             geology, "local_dataset_extent", return_value=(0., 300., 300., 600.),
         ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
             result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
@@ -516,7 +522,7 @@ class SectionTests(unittest.TestCase):
             },
             coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
         )
-        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+        with patch.object(geology, "preferred_local_path", side_effect=original_model_path), patch.object(geology.Path, "is_file", return_value=True), patch.object(
             geology, "local_dataset_extent", return_value=(10_000., 10_000., 10_100., 10_100.),
         ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
             result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
@@ -532,12 +538,28 @@ class SectionTests(unittest.TestCase):
             },
             coords={"x": [100, 200], "y": [400, 500], "layer": [b"NUKRz1"]},
         )
-        with patch.object(geology.Path, "is_file", return_value=True), patch.object(
+        with patch.object(geology, "preferred_local_path", side_effect=original_model_path), patch.object(geology.Path, "is_file", return_value=True), patch.object(
             geology, "local_dataset_extent", return_value=None,
         ), patch.object(geology.xr, "open_dataset", return_value=ds) as opened:
             result = geology.regis_section((0, 300, 300, 600), np.array([100]), np.array([400]), {"top": 10, "bottom": -30})
         self.assertEqual(opened.call_args.args[0], geology.REGIS_URL)
         self.assertTrue(any("Could not determine the local REGIS file's regional extent" in w for w in result["warnings"]))
+
+    def test_tiled_copy_is_preferred_only_when_present_and_covering(self):
+        bbox = (0, 300, 300, 600)
+        with tempfile.TemporaryDirectory() as directory:
+            tiled = Path(directory) / "REGIS_tiled.nc"
+            with patch.dict(geology.os.environ, {"REGIS_TILED_PATH": str(tiled), "REGIS_PATH": "national.nc"}):
+                self.assertEqual(geology.preferred_local_path("regis", bbox), Path("national.nc"),
+                                 "A missing tiled copy must fall back to the original file.")
+                tiled.touch()
+                with patch.object(geology, "local_dataset_extent", return_value=(0., 300., 300., 600.)):
+                    self.assertEqual(geology.preferred_local_path("regis", bbox), tiled)
+                with patch.object(geology, "local_dataset_extent", return_value=(10_000., 10_000., 10_100., 10_100.)):
+                    self.assertEqual(geology.preferred_local_path("regis", bbox), Path("national.nc"),
+                                     "A tiled copy not covering the request must not be used.")
+        with self.assertRaises(ValueError):
+            geology.model_paths("unknown")
 
     def test_local_dataset_extent_reads_coordinates_and_handles_failures(self):
         geology.local_dataset_extent.cache_clear()

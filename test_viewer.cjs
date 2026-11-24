@@ -127,8 +127,12 @@ async function main() {
   const script=html.split("<script>")[1].split("</script>")[0];
   new vm.Script(script).runInContext(context);
   const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+  // tick(1000) is one background-job poll step; polling backs off from 150 ms to 1 s, so it
+  // also fires those shorter poll delays (every other timer uses 0, 250 or 30000 ms).
+  const isPollDelay=delay=>delay>0&&delay<1000&&delay!==250;
   const tick=async delay=>{
-    for(const [id,timer] of [...timers])if(timer.delay===delay){timers.delete(id);timer.callback();}
+    for(const [id,timer] of [...timers])
+      if(timer.delay===delay||(delay===1000&&isPollDelay(timer.delay))){timers.delete(id);timer.callback();}
     await flush();
   };
   assert.equal(mapCount,1);
@@ -510,17 +514,23 @@ async function main() {
   };
   vm.runInContext("report=geotopFixture;sectionView=null;",context);
   element("mode").value="lithology";element("mode").onchange();
-  const geotopLayer=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  assert.ok(geotopLayer.children[0].children[0].textContent.includes("6: sand"));
-  assert.ok(geotopLayer.children[0].children[0].textContent.includes("stratigraphic unit 4050: Synthetic stratigraphic unit"));
-  assert.ok(geotopLayer.children[1].children[0].textContent.includes("stratigraphic unit unavailable"));
+  // Model cells are painted on one canvas image (no per-cell DOM); tooltips are built on demand
+  // for the hovered cell by geotopCellText/regisCellText via modelCellTooltip.
+  const cellText=(i,j,mode="lithology")=>vm.runInContext(`geotopCellText(${i},${j},"${mode}")`,context);
+  const regisText=(k,i)=>vm.runInContext(`regisCellText(report.regis.layers[${k}],${i})`,context);
+  const sectionSvg=()=>element("combined-chart").children[0];
+  assert.ok(sectionSvg().children.some(node=>node.attributes?.["data-source"]==="model-cells"),
+    "REGIS/GeoTOP cells must be drawn as one image layer.");
+  assert.ok(!sectionSvg().children.some(node=>["geotop","regis"].includes(node.attributes?.["data-source"])),
+    "No per-cell SVG groups may be built for the model cells.");
+  assert.ok(cellText(0,0).includes("6: sand"));
+  assert.ok(cellText(0,0).includes("stratigraphic unit 4050: Synthetic stratigraphic unit"));
+  assert.ok(cellText(1,0).includes("stratigraphic unit unavailable"));
   context.geotopFixture.geotop.stratigraphy[1][0]=9999;
   element("mode").onchange();
-  const unknownStrat=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  assert.ok(unknownStrat.children[1].children[0].textContent.includes("stratigraphic unit 9999: untranslated"));
+  assert.ok(cellText(1,0).includes("stratigraphic unit 9999: untranslated"));
   element("mode").value="stratigraphy";element("mode").onchange();
-  const stratLayer=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  assert.ok(stratLayer.children[0].children[0].textContent.includes("4050: Synthetic stratigraphic unit"));
+  assert.ok(cellText(0,0,"stratigraphy").includes("4050: Synthetic stratigraphic unit"));
   Object.assign(context.geotopFixture.geotop,{
     rows:[],summary:[],variables:[],available_variables:[],warnings:[],
   });
@@ -561,16 +571,14 @@ async function main() {
   };
   vm.runInContext("report=geotopFixture;sectionView=null;",context);
   element("mode").value="lithology";element("mode").onchange();
-  const regisLayer=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="regis");
-  assert.ok(regisLayer.children[0].children[0].textContent.includes("T (kh*thickness, window) = 451 m2/day"));
-  assert.ok(regisLayer.children[1].children[0].textContent.includes("c (thickness/kv, window) = 37.3 days"));
-  assert.ok(!regisLayer.children[0].children[0].textContent.includes("c (thickness/kv"),
+  assert.ok(regisText(0,0).includes("T (kh*thickness, window) = 451 m2/day"));
+  assert.ok(regisText(0,1).includes("c (thickness/kv, window) = 37.3 days"));
+  assert.ok(!regisText(0,0).includes("c (thickness/kv"),
     "A missing sample at this position must not show the other layer's value.");
-  assert.ok(!regisLayer.children[1].children[0].textContent.includes("T (kh*thickness"));
-  assert.ok(regisLayer.children[2].children[0].textContent.includes("Transmissivity/resistance not calculated at this position"),
+  assert.ok(!regisText(0,1).includes("T (kh*thickness"));
+  assert.ok(regisText(1,0).includes("Transmissivity/resistance not calculated at this position"),
     "The main REGIS tooltip must still describe unclassified units, even without T/c.");
-  const geotopWithRegis=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  const [withRegisTooltip,withoutRegisTooltip]=geotopWithRegis.children.map(g=>g.children[0].textContent);
+  const [withRegisTooltip,withoutRegisTooltip]=[cellText(0,0),cellText(1,0)];
   assert.ok(withRegisTooltip.includes("\nREGIS NUKRz1 (Kreftenheye Formation, aquifer)"),"REGIS info must start on a new line.");
   assert.ok(withRegisTooltip.includes("T (kh*thickness, window) = 451 m2/day"));
   assert.ok(!withRegisTooltip.includes("NUmv"),
@@ -579,13 +587,25 @@ async function main() {
     "A GeoTOP voxel outside every REGIS layer's calculable elevation range must not guess an underlying unit.");
   context.geotopFixture.regis.layers[0].estimates={};
   element("mode").onchange();
-  const noEstimates=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="regis");
-  assert.ok(noEstimates.children[0].children[0].textContent.includes("Transmissivity/resistance not calculated at this position"));
+  assert.ok(regisText(0,0).includes("Transmissivity/resistance not calculated at this position"));
+
+  // Hover lookup: the topmost painted cell under the pointer - a GeoTOP voxel where one exists,
+  // otherwise the last-drawn REGIS layer containing that elevation; nothing outside all cells.
+  const tooltipAt=(distance,elevation)=>vm.runInContext(`modelCellTooltip(${distance},${elevation},"lithology")`,context);
+  assert.ok(tooltipAt(100,-5).startsWith("GeoTOP 6: sand"));
+  assert.ok(tooltipAt(900,-5).startsWith("GeoTOP 2: clay"),"The second sample's cell must be found past the midpoint.");
+  assert.ok(tooltipAt(100,-10).startsWith("REGIS NUmv"),"Below the voxel, the topmost REGIS layer must be reported.");
+  assert.equal(tooltipAt(100,-25),"","No tooltip where no cell is painted.");
+  const svgNode=sectionSvg();
+  svgNode.fire("pointermove",{clientX:70+100/1000*1030,clientY:20+(20-(-5))/(20-(-30))*340,target:svgNode});
+  assert.equal(element("section-tooltip").hidden,false,"Hovering a painted cell must show its tooltip.");
+  assert.ok(element("section-tooltip").textContent.startsWith("GeoTOP 6: sand"));
+  svgNode.fire("pointerleave",{});
+  assert.equal(element("section-tooltip").hidden,true);
 
   context.geotopFixture.geotop.cover_resistance={resistance:{units:"days",samples:[452,null]}};
   element("mode").onchange();
-  const geotopWithCover=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  const [withCoverTooltip,withoutCoverTooltip]=geotopWithCover.children.map(g=>g.children[0].textContent);
+  const [withCoverTooltip,withoutCoverTooltip]=[cellText(0,0),cellText(1,0)];
   assert.ok(withCoverTooltip.includes("\nHolocene cover resistance (this position) = 452 d"));
   assert.ok(withoutCoverTooltip.includes("\nHolocene cover resistance (this position) = unavailable (incomplete Holocene kv coverage)"));
   const coverStrip=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="cover-resistance-profile");
@@ -594,8 +614,7 @@ async function main() {
   assert.ok(coverStrip.children[1].children[0].textContent.includes("unavailable (incomplete Holocene kv coverage)"));
   delete context.geotopFixture.geotop.cover_resistance;
   element("mode").onchange();
-  const geotopWithoutCover=element("combined-chart").children[0].children.find(node=>node.attributes?.["data-source"]==="geotop");
-  assert.ok(!geotopWithoutCover.children[0].children[0].textContent.includes("Holocene cover resistance"),
+  assert.ok(!cellText(0,0).includes("Holocene cover resistance"),
     "Older reports without cover_resistance must still render normally.");
   assert.ok(!element("combined-chart").children[0].children.some(node=>node.attributes?.["data-source"]==="cover-resistance-profile"),
     "No resistance profile strip is drawn when cover_resistance is absent.");
