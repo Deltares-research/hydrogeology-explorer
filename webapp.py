@@ -8,6 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import logging
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -240,7 +241,16 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    # On Windows SO_REUSEADDR lets a second server bind a port that is already in use, after
+    # which a stale older instance can keep answering requests. Fail loudly instead.
+    ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as error:
+        raise SystemExit(
+            f"Port {args.port} is already in use ({error}). Is the Hydrogeology explorer already "
+            "running? Stop the old instance or pass --port."
+        ) from error
     print(f"Hydrogeology explorer: http://127.0.0.1:{args.port}", flush=True)
     threading.Thread(target=warm_up, name="warm-up", daemon=True).start()
     try:
