@@ -96,8 +96,15 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    Moving over the plot shows a crosshair and a linked red location on both the
    main map and the miniature **Profile location** map beside the section;
    the high-contrast crosshair remains at the last inspected position when
-   leaving the plot, so the map can be inspected. Resetting/changing the section
-   clears it. It represents the line position
+   leaving the plot, so the map can be inspected. Hovering the Holocene cover
+   resistance strip above the plot moves the vertical guide line and both map
+   locations the same way (the cursor then shows only the distance).
+   Resetting/changing the section clears it.
+   Section zoom and the **Profile location** map follow each other: zooming or
+   panning the section fits the profile map to the part of the line shown, and
+   zooming (mouse wheel or +/-) or panning the profile map sets the section to
+   the part of the line inside the map, keeping its elevation window. Zooming
+   the map out over the whole line shows the whole line again. It represents the line position
    (not a borehole's off-line location). Map positions use a 25 m RD chainage
    trace, including every bend, transformed to WGS84 and interpolated between
    trace points. Drawing a new line or changing elevations resets the zoom.

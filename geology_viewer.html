@@ -302,6 +302,10 @@ function tickLocationWaiting() {
   locationWaitTimer=setTimeout(tickLocationWaiting,1000);
 }
 let sectionView=null, sectionPointer=null, miniMap=null, miniLine=null, miniPointer=null, miniLocations=null;
+// The profile (locator) map and the section zoom follow each other. miniSyncing marks map moves
+// made by the page itself, so they are not mistaken for the user zooming/panning the map;
+// miniViewKey is the line + horizontal section extent the map was last fitted to.
+let miniSyncing=false, miniViewKey="";
 const boreRenderer=typeof L!=="undefined"?L.canvas({padding:.5}):null;
 const boreholeColours={"BHR-G":"#8c3a9d","BHR-GT":"#df7b21","BHR-P":"#2a9d6f"};
 const lithColours = {0:"#aeafb0",1:"#8a593b",2:"#6fa76a",3:"#b4b578",5:"#fff09b",6:"#efc451",7:"#dd973e",8:"#d17678",9:"#94ccd5"};
@@ -548,27 +552,28 @@ function wireSectionPointer(svg,view,section,cellTooltip=null) {
   svg.addEventListener("contextmenu",event=>event.preventDefault());
   svg.addEventListener("pointermove",event=>{
     const p=point(event);
-    if(p.fx<0||p.fx>1||p.fy<0||p.fy>1){guide.setAttribute("visibility","hidden");showCellTooltip("",event);return;}
-    const distance=view.left+p.fx*(view.right-view.left),elevation=view.top-p.fy*(view.top-view.bottom);
+    // The Holocene cover-resistance strip sits just above the plot (y 0-20): hovering it moves
+    // the guide line and map crosshairs too, with no elevation.
+    const inStrip=p.fx>=0&&p.fx<=1&&p.y>=0&&p.y<20;
+    if(!inStrip&&(p.fx<0||p.fx>1||p.fy<0||p.fy>1)){guide.setAttribute("visibility","hidden");showCellTooltip("",event);return;}
+    const distance=view.left+p.fx*(view.right-view.left),elevation=inStrip?null:view.top-p.fy*(view.top-view.bottom);
     // Painted model cells have no DOM of their own; boreholes/heads/the resistance strip keep
     // their own SVG titles, so the cell tooltip is suppressed over them and while dragging.
-    const overOwnTitle=event.target?.closest?.('[data-source="boreholes"],[data-source="heads"],[data-source="cover-resistance-profile"]');
+    const overOwnTitle=inStrip||event.target?.closest?.('[data-source="boreholes"],[data-source="heads"],[data-source="cover-resistance-profile"]');
     showCellTooltip(cellTooltip&&!drag&&!overOwnTitle?cellTooltip(distance,elevation):"",event);
     guide.setAttribute("x1",p.x);guide.setAttribute("x2",p.x);guide.setAttribute("visibility","visible");
-    $("section-cursor").textContent=`${(distance/1000).toFixed(3)} km from A | ${elevation.toFixed(2)} m NAP`;
-    const trace=section.map_trace;
-    if(trace?.length>1){
-      let index=1;while(index<trace.length-1&&trace[index].distance_m<distance)index++;
-      const a=trace[index-1],b=trace[index],t=(distance-a.distance_m)/(b.distance_m-a.distance_m);
-      const location=[a.latitude+t*(b.latitude-a.latitude),a.longitude+t*(b.longitude-a.longitude)];
+    const position=`${(distance/1000).toFixed(3)} km from A${elevation===null?"":` | ${elevation.toFixed(2)} m NAP`}`;
+    $("section-cursor").textContent=position;
+    const location=traceLocation(section.map_trace,distance);
+    if(location){
       if(!sectionPointer)sectionPointer=createSectionPointer(location);
       sectionPointer.setLatLng(location);if(!map.hasLayer(sectionPointer))sectionPointer.addTo(map);
       if(miniMap){
         if(!miniPointer)miniPointer=createSectionPointer(location);
         miniPointer.setLatLng(location);if(!miniMap.hasLayer(miniPointer))miniPointer.addTo(miniMap);
-        if(!miniMap.getBounds().contains(location))miniMap.panTo(location,{animate:false});
+        if(!inBounds(miniMap.getBounds(),location))withMiniSync(()=>miniMap.panTo(location,{animate:false}));
       }
-      $("locator-status").textContent=`${(distance/1000).toFixed(3)} km from A | ${elevation.toFixed(2)} m NAP`;
+      $("locator-status").textContent=position;
     }else{
       $("locator-status").textContent="Reload this section to obtain its map-location trace.";
     }
@@ -586,9 +591,53 @@ function wireSectionPointer(svg,view,section,cellTooltip=null) {
   svg.addEventListener("lostpointercapture",()=>{drag=null;svg.style.cursor="crosshair";});
   svg.addEventListener("pointerleave",()=>{guide.setAttribute("visibility","hidden");$("section-tooltip").hidden=true;});
 }
+// [lat, lon] at a distance along the section's map trace, or null without a trace.
+function traceLocation(trace,distance) {
+  if(!(trace?.length>1))return null;
+  let index=1;while(index<trace.length-1&&trace[index].distance_m<distance)index++;
+  const a=trace[index-1],b=trace[index],span=b.distance_m-a.distance_m;
+  const t=span>0?(distance-a.distance_m)/span:0;
+  return [a.latitude+t*(b.latitude-a.latitude),a.longitude+t*(b.longitude-a.longitude)];
+}
+function inBounds(bounds,[lat,lon]) {
+  return lat>=bounds.getSouth()&&lat<=bounds.getNorth()&&lon>=bounds.getWest()&&lon<=bounds.getEast();
+}
+function withMiniSync(action) {
+  miniSyncing=true;
+  try{action();}finally{miniSyncing=false;}
+}
+function miniKey(view) {
+  return `${$("section-map").dataset.sectionKey}|${view?`${view.left.toFixed(1)}:${view.right.toFixed(1)}`:"all"}`;
+}
+// The user zoomed or panned the profile map: show the part of the line inside the map in the
+// section (horizontal extent only; the elevation window is kept).
+function onMiniMapMoved() {
+  if(miniSyncing)return;
+  const section=sectionData(),trace=section?.map_trace;
+  if(!(trace?.length>1))return;
+  const bounds=miniMap.getBounds(),length=section.length_m,steps=400;
+  let low=Infinity,high=-Infinity;
+  for(let i=0;i<=steps;i++){
+    const distance=length*i/steps;
+    if(inBounds(bounds,traceLocation(trace,distance))){low=Math.min(low,distance);high=Math.max(high,distance);}
+  }
+  if(!Number.isFinite(low))return; // the line is entirely off the map: leave the section as is
+  low=Math.max(0,low-length/steps);high=Math.min(length,high+length/steps);
+  const current=sectionView||{left:0,right:length,top:section.top,bottom:section.bottom};
+  const whole=low<=0&&high>=length&&current.top===section.top&&current.bottom===section.bottom;
+  const next=whole?null:constrainView({...current,left:low,right:high},section);
+  if(!next&&!sectionView)return;
+  if(next&&sectionView&&Math.abs(next.left-sectionView.left)<1&&Math.abs(next.right-sectionView.right)<1
+    &&next.top===sectionView.top&&next.bottom===sectionView.bottom)return;
+  sectionView=next;
+  // The map already shows what the user chose; do not refit it to the new section extent.
+  miniViewKey=miniKey(sectionView);
+  hideSectionPointer();renderCombined();
+}
 function renderLocator(section) {
   if(!miniMap){
-    miniMap=L.map("section-map",{scrollWheelZoom:false,dragging:true}).setView(map.getCenter(),map.getZoom());
+    miniMap=L.map("section-map",{scrollWheelZoom:true,dragging:true}).setView(map.getCenter(),map.getZoom());
+    miniMap.on("moveend",onMiniMapMoved);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap"})
       .on("tileerror",()=>{$("locator-status").textContent="Basemap unavailable; the profile line and cursor still show."}).addTo(miniMap);
     miniLine=L.polyline([],{color:"#087c89",weight:3,interactive:false}).addTo(miniMap);
@@ -604,7 +653,21 @@ function renderLocator(section) {
     L.circleMarker([record.latitude,record.longitude],{radius:3,color:boreholeColours[record.object_type],weight:1,fillOpacity:.8,interactive:false}).addTo(miniLocations);
   for(const record of headReport?.filters||[])
     L.circleMarker([record.latitude,record.longitude],{radius:4,color:"#1261a0",weight:1,fillOpacity:1,interactive:false}).addTo(miniLocations);
-  requestAnimationFrame(()=>{miniMap.invalidateSize();if(changed&&line.length>1)miniMap.fitBounds(miniLine.getBounds().pad(.15),{animate:false,maxZoom:16});});
+  // Fit the map to the part of the line shown in the section whenever the line or the
+  // section's horizontal extent changes (zoom/pan in the section is mirrored here).
+  if(changed)miniViewKey="";
+  const key=miniKey(sectionView);
+  requestAnimationFrame(()=>withMiniSync(()=>{
+    miniMap.invalidateSize();
+    if(line.length<2||key===miniViewKey)return;
+    miniViewKey=key;
+    const visible=sectionView&&trace.length>1?[
+      traceLocation(trace,sectionView.left),
+      ...trace.filter(p=>p.distance_m>sectionView.left&&p.distance_m<sectionView.right).map(p=>[p.latitude,p.longitude]),
+      traceLocation(trace,sectionView.right),
+    ]:null;
+    miniMap.fitBounds(visible?L.latLngBounds(visible).pad(.15):miniLine.getBounds().pad(.15),{animate:false,maxZoom:visible?18:16});
+  }));
 }
 function hydraulicNumber(value) {
   return value.toLocaleString("en-GB",{maximumSignificantDigits:3});

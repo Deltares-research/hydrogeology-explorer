@@ -31,6 +31,7 @@ class Layer {
   on() { return this; }
   clearLayers() { this.layers.clear(); return this; }
   setLatLngs() { return this; }
+  setLatLng(location) { this.location=location; return this; }
   bindTooltip() { return this; }
   bindPopup(popup) { this.popup=popup; return this; }
   getBounds() { return {pad() { return this; }}; }
@@ -70,7 +71,7 @@ async function main() {
     clearTimeout(id) { timers.delete(id); },
     requestAnimationFrame(callback) { callback(); },
     L:{
-      canvas:()=>({}),
+      canvas:()=>({}), latLngBounds:points=>({points,pad(){return this;}}),
       map() {
         mapCount++;
         return {
@@ -79,7 +80,8 @@ async function main() {
           fire(event,payload){for(const callback of this.handlers[event]||[])callback(payload);},
           getCenter:()=>({lat:52.26,lng:4.47}), getZoom:()=>13,
           getBounds:()=>({getWest:()=>mapBounds.west,getEast:()=>mapBounds.east,getSouth:()=>mapBounds.south,getNorth:()=>mapBounds.north}),
-          invalidateSize(){}, fitBounds(){}, hasLayer(layer){return this.layers.has(layer);},
+          invalidateSize(){}, fitBounds(bounds){this.fitted=bounds;this.fire("moveend",{});}, panTo(){},
+          hasLayer(layer){return this.layers.has(layer);},
           removeLayer(layer){this.layers.delete(layer);},
           distance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1])*111000;},
         };
@@ -656,6 +658,46 @@ async function main() {
   assert.equal(coverStrip.children.length,2,"One resistance profile bar per section position.");
   assert.ok(coverStrip.children[0].children[0].textContent.includes("452 d"));
   assert.ok(coverStrip.children[1].children[0].textContent.includes("unavailable (incomplete Holocene kv coverage)"));
+
+  // Hovering the resistance strip above the plot moves the guide line and both map crosshairs.
+  context.geotopFixture.map_trace=[
+    {distance_m:0,latitude:52.26,longitude:4.46},{distance_m:1000,latitude:52.26,longitude:4.48},
+  ];
+  element("mode").onchange();
+  const stripSvg=sectionSvg();
+  stripSvg.fire("pointermove",{clientX:70+250/1000*1030,clientY:10,target:stripSvg});
+  assert.equal(element("section-cursor").textContent,"0.250 km from A",
+    "Over the resistance strip the cursor follows the position, without an elevation.");
+  assert.equal(element("section-tooltip").hidden,true,"The strip keeps its own title; no cell tooltip.");
+  const guideLine=stripSvg.children.find(node=>node.attributes?.stroke==="#bf164f");
+  assert.equal(guideLine.attributes.visibility,"visible","The vertical guide line must follow the strip hover.");
+  const pointerAt=vm.runInContext("[sectionPointer.location,miniPointer.location]",context);
+  for(const location of pointerAt){
+    assert.equal(location[0],52.26);assert.ok(Math.abs(location[1]-4.465)<1e-9,
+      "Both map crosshairs must sit at the hovered strip position.");
+  }
+
+  // Section zoom is mirrored on the profile map, and zooming/panning the profile map sets the
+  // section's horizontal extent.
+  vm.runInContext("zoomSection(.5,.25,.5);",context);
+  const fitted=vm.runInContext("miniMap.fitted.points",context);
+  assert.ok(Math.abs(fitted[0][1]-4.4625)<1e-9&&Math.abs(fitted.at(-1)[1]-4.4725)<1e-9,
+    "Zooming the section must fit the profile map to the visible part of the line.");
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify([sectionView.left,sectionView.right])",context)),[125,625],
+    "Fitting the profile map must not feed back into the section zoom.");
+  vm.runInContext(`miniMap.getBounds=()=>({getWest:()=>4.468,getEast:()=>4.4741,getSouth:()=>52.2,getNorth:()=>52.3});
+    miniMap.fire("moveend",{});`,context);
+  const [left,right]=JSON.parse(vm.runInContext("JSON.stringify([sectionView.left,sectionView.right])",context));
+  assert.ok(Math.abs(left-397.5)<3&&Math.abs(right-707.5)<3,
+    `Zooming the profile map must set the section to the line inside the map (got ${left}-${right}).`);
+  const fittedAgain=vm.runInContext("miniMap.fitted",context);
+  assert.equal(fittedAgain.points,fitted,"A section change made from the map must not refit the map.");
+  vm.runInContext(`miniMap.getBounds=()=>({getWest:()=>4.4,getEast:()=>4.6,getSouth:()=>52.2,getNorth:()=>52.3});
+    miniMap.fire("moveend",{});`,context);
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(sectionView)",context)),{left:0,right:1000,bottom:-17.5,top:7.5},
+    "Zooming the map out over the whole line shows the whole line, keeping the section's elevation window.");
+  delete context.geotopFixture.map_trace;
+  context.geotopFixture.map_trace=[];
   delete context.geotopFixture.geotop.cover_resistance;
   element("mode").onchange();
   assert.ok(!cellText(0,0).includes("Holocene cover resistance"),
