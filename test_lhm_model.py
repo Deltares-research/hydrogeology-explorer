@@ -126,34 +126,43 @@ class SelectYearTests(unittest.TestCase):
         self.assertEqual(lhm_model._year_of(np.datetime64("2020-01-01")), 2020)
 
     def test_exact_year_match_is_selected_without_nearest_fallback(self):
-        da = make_time_layer_array({2000: 1.0, 2020: 2.0})
+        da = make_time_layer_array({2020: 2.0, 2078: 1.0})
         selected, resolved_year, years = lhm_model.select_year(da, 2020)
         self.assertEqual(resolved_year, 2020)
-        self.assertEqual(years, [2000, 2020])
+        self.assertEqual(years, [2020, 2078])
         self.assertTrue((selected.values == 2.0).all())
         self.assertEqual(set(selected.dims), {"layer", "y", "x"})
 
     def test_unavailable_year_resolves_to_the_nearest_one(self):
-        da = make_time_layer_array({2000: 1.0, 2020: 2.0})
+        da = make_time_layer_array({2020: 2.0, 2078: 1.0})
         selected, resolved_year, years = lhm_model.select_year(da, 2015)
-        self.assertEqual(resolved_year, 2020, "2015 is closer to 2020 (5 years) than 2000 (15 years).")
-        self.assertEqual(years, [2000, 2020])
+        self.assertEqual(resolved_year, 2020, "2015 resolves to the nearest year from 2020 onwards.")
+        self.assertEqual(years, [2020, 2078])
         self.assertTrue((selected.values == 2.0).all())
 
     def test_many_distinct_years_are_all_reported(self):
-        da = make_time_layer_array({year: float(year) for year in [2000, 2020, 2078, 2129, 2205, 2277]})
+        da = make_time_layer_array({year: float(year) for year in [2020, 2078, 2129, 2205, 2277]})
         _, resolved_year, years = lhm_model.select_year(da, 2277)
         self.assertEqual(resolved_year, 2277)
-        self.assertEqual(years, [2000, 2020, 2078, 2129, 2205, 2277])
+        self.assertEqual(years, [2020, 2078, 2129, 2205, 2277])
 
     def test_datetime64_time_axis_is_also_supported(self):
         da = xr.DataArray(
             np.array([[[[1.0]]], [[[2.0]]]]), dims=("time", "layer", "y", "x"),
-            coords={"time": [np.datetime64("2000-01-01"), np.datetime64("2020-01-01")], "layer": [1], "y": [0.0], "x": [0.0]},
+            coords={"time": [np.datetime64("2020-01-01"), np.datetime64("2078-01-01")], "layer": [1], "y": [0.0], "x": [0.0]},
         )
         selected, resolved_year, years = lhm_model.select_year(da, 2020)
         self.assertEqual(resolved_year, 2020)
-        self.assertEqual(years, [2000, 2020])
+        self.assertEqual(years, [2020, 2078])
+
+
+class MinYearTests(unittest.TestCase):
+    def test_only_pre_2020_timesteps_is_an_explicit_error(self):
+        with self.assertRaises(ValueError):
+            lhm_model.select_year(make_time_layer_array({2000: 1.0, 2001: 2.0}), 2020)
+
+    def test_sea_level_mapping_matches_the_supplied_scenarios(self):
+        self.assertEqual(lhm_model.SEA_LEVEL_RISE_M, {2020: 0.0, 2078: 0.5, 2129: 1.0, 2205: 2.0, 2277: 3.0})
 
 
 class ParseYearTests(unittest.TestCase):
@@ -191,7 +200,7 @@ class LhmSectionTests(unittest.TestCase):
     def request_payload(self, **extra):
         return {"coordinates": [[4.0, 52.0], [4.01, 52.0]], "top": 10.0, "bottom": -10.0, **extra}
 
-    def make_fake_imod(self, years=(2000, 2020)):
+    def make_fake_imod(self, years=(2020, 2078)):
         head = make_time_layer_array({year: 1.0 + index * 0.1 for index, year in enumerate(years)})
         conc = make_time_layer_array({year: 0.2 for year in years})
         bdgfrf = make_time_layer_array({year: 0.0 for year in years})
@@ -226,7 +235,7 @@ class LhmSectionTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["year"], lhm_model.DEFAULT_YEAR)
         self.assertEqual(result["requested_year"], lhm_model.DEFAULT_YEAR)
-        self.assertEqual(result["available_years"], [2000, 2020])
+        self.assertEqual(result["available_years"], [2020, 2078])
         self.assertEqual(len(result["layers"]), 2)
         for layer in result["layers"]:
             self.assertIn("head", layer)
@@ -244,16 +253,32 @@ class LhmSectionTests(unittest.TestCase):
             result = lhm_model.lhm_section(self.request_payload(year=2015))
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["requested_year"], 2015)
-        self.assertEqual(result["year"], 2020, "2015 is nearer to 2020 (5 years) than 2000 (15 years).")
+        self.assertEqual(result["year"], 2020, "2015 resolves to the nearest year from 2020 onwards.")
         self.assertTrue(any("2015" in w and "2020" in w and "nearest available year" in w for w in result["warnings"]))
 
     def test_explicit_available_year_selects_that_years_data(self):
         with patch.object(lhm_model, "_imod", return_value=self.make_fake_imod()):
+            result = lhm_model.lhm_section(self.request_payload(year=2078))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["year"], 2078)
+        # head fill was 1.0 + index*0.1; 2078 is index 1, so head == 1.1 (not 2020's 1.0).
+        self.assertTrue(all(h == 1.1 for layer in result["layers"] for h in layer["head"]))
+        self.assertEqual(result["sea_level_rise_m"], 0.5)
+        self.assertEqual(result["sea_level_rise_by_year"], {"2020": 0.0, "2078": 0.5})
+
+    def test_years_before_2020_are_never_offered_or_selected(self):
+        with patch.object(lhm_model, "_imod", return_value=self.make_fake_imod(years=(2000, 2001, 2020, 2078))):
             result = lhm_model.lhm_section(self.request_payload(year=2000))
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["year"], 2000)
-        # head fill was 1.0 + index*0.1; 2000 is index 0, so head == 1.0 (not 2020's 1.1).
-        self.assertTrue(all(h == 1.0 for layer in result["layers"] for h in layer["head"]))
+        self.assertEqual(result["available_years"], [2020, 2078])
+        self.assertEqual(result["year"], 2020, "A pre-2020 request resolves to the first year from 2020 onwards.")
+        self.assertEqual(result["sea_level_rise_m"], 0.0)
+
+    def test_year_without_a_supplied_sea_level_reports_none(self):
+        with patch.object(lhm_model, "_imod", return_value=self.make_fake_imod(years=(2020, 2050))):
+            result = lhm_model.lhm_section(self.request_payload(year=2050))
+        self.assertEqual(result["year"], 2050)
+        self.assertIsNone(result["sea_level_rise_m"], "An unlisted year must not get a guessed sea level.")
 
     def test_invalid_year_is_an_explicit_error_without_reading_anything(self):
         with patch.object(lhm_model, "_imod", side_effect=AssertionError("Must not read before validating the year")):
@@ -262,7 +287,7 @@ class LhmSectionTests(unittest.TestCase):
 
     def test_different_years_are_cached_independently(self):
         with patch.object(lhm_model, "_imod", return_value=self.make_fake_imod()):
-            first = lhm_model.lhm_section(self.request_payload(year=2000))
+            first = lhm_model.lhm_section(self.request_payload(year=2078))
             second = lhm_model.lhm_section(self.request_payload(year=2020))
         self.assertFalse(first["from_cache"])
         self.assertFalse(second["from_cache"])
@@ -355,13 +380,13 @@ class ZarrPreferenceTests(unittest.TestCase):
             self.assertIsNone(lhm_model._zarr_dataset(), "A present but unreadable store must fall back, not raise.")
 
     def test_open_layers_prefers_zarr_variable_when_present(self):
-        fake_dataset = xr.Dataset({"head": make_time_layer_array({2000: 1.0, 2020: 2.0})})
+        fake_dataset = xr.Dataset({"head": make_time_layer_array({2020: 2.0, 2078: 1.0})})
         with patch.object(lhm_model, "_zarr_dataset", return_value=fake_dataset), patch.object(
             lhm_model, "_open_layers_idf", side_effect=AssertionError("Must not read IDFs when zarr has this variable"),
         ):
             selected, resolved_year, years = lhm_model.open_layers("head", "head", 2020)
         self.assertEqual(resolved_year, 2020)
-        self.assertEqual(years, [2000, 2020])
+        self.assertEqual(years, [2020, 2078])
         self.assertTrue((selected.values == 2.0).all())
 
     def test_open_layers_falls_back_to_idf_when_variable_absent_from_zarr(self):

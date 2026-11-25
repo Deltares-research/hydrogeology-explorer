@@ -48,7 +48,7 @@ async function main() {
   element("bore-buffer").value = "250";
   element("mode").value = "lithology";
   element("lhm-streamlines").checked = true;
-  const timers = new Map(), requests = [], jobs = new Map();
+  const timers = new Map(), requests = [], jobs = new Map(), jobBodies = new Map();
   let nextTimer = 0, mapCount = 0, complete = false, salinityMapError=false, nomenclatorError=false;
   const mapBounds={west:4.4,east:4.5,south:52.2,north:52.3};
   const inventory = {
@@ -94,7 +94,7 @@ async function main() {
       if (options?.method==="POST") {
         assert.equal(options.headers.Prefer,"respond-async");
         const id=(jobs.size+1).toString(16).padStart(32,"0");
-        jobs.set(id,url);
+        jobs.set(id,url);jobBodies.set(id,JSON.parse(options.body));
         return {ok:true,status:202,json:async()=>({job_id:id,status:"queued"})};
       }
       const id=url.split("/").at(-1), endpoint=jobs.get(id);
@@ -109,7 +109,8 @@ async function main() {
       if (endpoint==="/api/salinity-locations") return salinityMapError
         ?{ok:false,status:500,json:async()=>({error:"Synthetic salinity map failure"})}
         :{ok:true,status:200,json:async()=>context.salinityLocationsFixture};
-      if (endpoint==="/api/lhm-section") return {ok:true,status:200,json:async()=>context.lhmFixture};
+      if (endpoint==="/api/lhm-section") return {ok:true,status:200,json:async()=>
+        context.lhmFixtureForYear?context.lhmFixtureForYear(jobBodies.get(id).year):context.lhmFixture};
       if (endpoint==="/api/lhm-cache/refresh") return {ok:true,status:200,json:async()=>({status:"ok",removed_entries:4})};
       if (endpoint==="/api/section") return {ok:true,status:200,json:async()=>context.sectionFixture};
       if (endpoint==="/api/heads") return {ok:true,status:200,json:async()=>context.fixture};
@@ -253,7 +254,8 @@ async function main() {
 
   context.lhmFixture={
     status:"ok",source:"P:\\data\\model-runs\\LHMzz-41_runs\\LHM4.1-ZZ_V35kpslr_tr",
-    requested_year:2020,year:2020,available_years:[2000,2020,2078,2129,2205,2277],
+    requested_year:2020,year:2020,available_years:[2020,2078,2129,2205,2277],
+    sea_level_rise_m:0,sea_level_rise_by_year:{"2020":0,"2078":.5,"2129":1,"2205":2,"2277":3},
     retrieved_at:"2026-11-12T00:00:00Z",from_cache:false,
     coordinates_wgs84:context.fixture.coordinates_wgs84,map_trace:[],length_m:1000,top:20,bottom:-30,
     distance:[0,500,1000],
@@ -271,9 +273,12 @@ async function main() {
   assert.equal(JSON.parse(firstLhmRequest.options.body).year,2020,"The first LHM request must use the default/placeholder year.");
   assert.equal(element("lhm-results").hidden,false);
   assert.equal(element("download-lhm").disabled,false);
-  assert.deepEqual(Array.from(element("lhm-year").children,o=>o.value),["2000","2020","2078","2129","2205","2277"],
+  assert.deepEqual(Array.from(element("lhm-year").children,o=>o.value),["2020","2078","2129","2205","2277"],
     "The year dropdown must be populated from available_years after a successful load.");
+  assert.deepEqual(Array.from(element("lhm-year").children,o=>o.textContent).slice(0,2),
+    ["2020 (sea level 0 m)","2078 (sea level +0.5 m)"],"Each year option must show its sea level.");
   assert.equal(element("lhm-year").value,"2020");
+  assert.equal(element("lhm-play").disabled,false,"The year movie is available once several years exist.");
   // This load's own .finally() queues a follow-on auto-load step (geology/salinity, not set up
   // by this test's fixtures); cancel it so it cannot fire during a later, unrelated tick() call
   // (the same pattern used elsewhere in this file for this exact situation).
@@ -322,8 +327,47 @@ async function main() {
     "Changing the year must trigger exactly one new LHM request.");
   const lastLhmRequest=requests.filter(request=>request.url==="/api/lhm-section").at(-1);
   assert.equal(JSON.parse(lastLhmRequest.options.body).year,2078);
-  assert.equal(element("lhm-status").textContent.includes("LHM 2078"),true);
+  assert.equal(element("lhm-status").textContent.includes("LHM 2078 (sea level +0.5 m)"),true);
   assert.equal(element("lhm-year").value,"2078");
+  vm.runInContext("autoLoadGeneration++;clearTimeout(autoLoadTimer);",context);
+
+  // Switching back to an already-loaded year reuses it without a request.
+  const beforeCachedSwitch=requests.filter(request=>request.url==="/api/lhm-section").length;
+  element("lhm-year").value="2020";await element("lhm-year").onchange();
+  assert.equal(requests.filter(request=>request.url==="/api/lhm-section").length,beforeCachedSwitch,
+    "An already-loaded year must be reused, not re-requested.");
+  assert.equal(vm.runInContext("lhmReport.year",context),2020);
+  const yearLabel=()=>element("combined-chart").children[0].children
+    .find(node=>node.attributes?.["data-source"]==="lhm-year-label")?.textContent;
+  assert.equal(yearLabel(),"LHM 2020 | sea level 0 m","The section must show the year and its sea level.");
+
+  // Year movie: loads the missing years one at a time, then steps through all years and loops.
+  const base2020=context.lhmFixture;
+  context.lhmFixtureForYear=year=>({...base2020,requested_year:year,year,
+    sea_level_rise_m:base2020.sea_level_rise_by_year[String(year)],
+    layers:[{layer:1,top:[0,0,0],bottom:[-10,-10,-10],head:[year/1000,year/1000,year/1000],
+      head_fresh:[year/1000,year/1000,year/1000],chloride_g_l:[.3,.3,.3]}]});
+  const movieStart=requests.filter(request=>request.url==="/api/lhm-section").length;
+  const playing=element("lhm-play").onclick();
+  assert.equal(element("lhm-play").textContent,"Stop movie");
+  for(let k=0;k<6;k++)await tick(1000);
+  await playing;
+  const movieYears=requests.filter(request=>request.url==="/api/lhm-section").slice(movieStart)
+    .map(request=>JSON.parse(request.options.body).year);
+  assert.deepEqual(movieYears,[2129,2205,2277],"Only the not-yet-loaded years may be requested, in order.");
+  assert.equal(yearLabel(),"LHM 2020 | sea level 0 m | movie","The movie starts at the current year.");
+  await tick(1500);
+  assert.equal(yearLabel(),"LHM 2078 | sea level +0.5 m | movie");
+  assert.equal(element("lhm-year").value,"2078","The year selector follows the movie.");
+  await tick(1500);await tick(1500);await tick(1500);
+  assert.equal(yearLabel(),"LHM 2277 | sea level +3 m | movie");
+  await tick(1500);
+  assert.equal(yearLabel(),"LHM 2020 | sea level 0 m | movie","The movie loops back to the first year.");
+  element("lhm-play").onclick();
+  assert.equal(element("lhm-play").textContent,"Play years as movie");
+  await tick(1500);
+  assert.equal(yearLabel(),"LHM 2020 | sea level 0 m","A stopped movie must not advance.");
+  delete context.lhmFixtureForYear;
   // The reload's .finally() queues a follow-on auto-load step (geology/salinity, not set up by
   // this test's fixtures); cancel it the same way other tests in this file do, so it cannot
   // fire during a later, unrelated tick() call.

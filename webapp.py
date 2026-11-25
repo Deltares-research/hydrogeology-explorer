@@ -49,13 +49,20 @@ lhm_section = _lazy("lhm_model", "lhm_section")
 refresh_lhm_cache = _lazy("lhm_cache", "refresh_lhm_cache")
 
 
+# Reported with background-job progress, so the page can say why the first requests after a
+# server start are slow (library imports take ~25-45 s, longer on a cold disk).
+WARM_UP = {"stage": "not started", "done": False}
+
+
 def warm_up() -> None:
     """Import backends and open the slow-to-open model sources once, off the request path."""
     started = time.monotonic()
     try:
+        WARM_UP["stage"] = "loading scientific libraries"
         for module in BACKEND_MODULES:
             importlib.import_module(module)
         LOGGER.info("Backends imported in %.1f s", time.monotonic() - started)
+        WARM_UP["stage"] = "preparing the LHM model"
         lhm_model = importlib.import_module("lhm_model")
         lhm_model._zarr_dataset()
         lhm_model.layer_geometry()
@@ -70,6 +77,8 @@ def warm_up() -> None:
         LOGGER.info("Warm-up finished in %.1f s", time.monotonic() - started)
     except Exception:
         LOGGER.exception("Warm-up failed; requests will retry the imports themselves.")
+    finally:
+        WARM_UP.update(stage="ready", done=True)
 ANALYSIS_LOCK = threading.Lock()
 JOB_LOCK = threading.Lock()
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hydrogeology")
@@ -134,6 +143,7 @@ class Handler(BaseHTTPRequestHandler):
             elif not job.future.done():
                 self.send_json(202, {
                     "job_id": identifier, "status": "running" if job.future.running() else "queued",
+                    "warming_up": not WARM_UP["done"], "warm_up_stage": WARM_UP["stage"],
                 })
             else:
                 status, result = job.future.result()

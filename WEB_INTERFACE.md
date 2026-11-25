@@ -52,10 +52,16 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    **BRO borehole locations**, **Groundwater heads (2000-present)** and
    **Salinity measurement locations** all unchecked in the layer control;
    tick a box to show that layer's already-loaded markers.
-4. Click **Show hydrogeology along line**. Geological models, local salinity
-   data and near-line head measurements from 2000 onward load as independent
-   background jobs. Online sources may
-   take a few minutes; status messages show whether a job is queued or running.
+4. Drawing a line already loads everything automatically (see Automatic
+   background loading). **Show hydrogeology along line** starts the three
+   models - geology, local salinity and the LHM model - immediately; borelogs
+   and near-line head measurements from 2000 onward follow in the background
+   once the models are in. Online sources may take a few minutes; status
+   messages show whether a job is queued or running. Right after the server
+   has started, the first requests wait for the scientific libraries to load
+   (roughly 30-60 s, longer on a cold disk); the status messages then say
+   "server still starting up". Later requests are fast, so keep the server
+   window open between sessions rather than restarting it.
 5. Inspect the interpretation and **Hydrogeological cross-section**. It uses one
    distance/elevation axis, drawing REGIS first (background), GeoTOP next, and
    available observed borehole columns last (foreground). Switch between
@@ -203,11 +209,24 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
     fluxes, all iMOD IDF rasters) along the drawn line, using `imod-python`
     for every IDF read and the along-line sampling (`imod.idf.open`,
     `imod.select.cross_section_linestring`). Choose the **LHM year** (default
-    2020; every year available in the run is listed once the first section
-    has loaded); if the exact requested year is unavailable, the nearest
-    available one is used automatically and reported in a warning. Changing
-    the year re-samples the line for that year specifically, independent of
-    the line/elevation window. Choose **LHM colour by**
+    2020; only timesteps from 2020 onwards are used - earlier years in the
+    run are ignored - and they are listed once the first section has
+    loaded); if the exact requested year is unavailable, the nearest
+    available one is used automatically and reported in a warning. Each year
+    is shown with the sea-level rise it represents, hardcoded as supplied:
+    2020 0 m, 2078 +0.5 m, 2129 +1 m, 2205 +2 m, 2277 +3 m (a year outside
+    this list shows "sea level unknown"). The year and sea level appear in
+    the year selector, the LHM status line and in the top-left corner of the
+    section. Changing the year re-samples the line for that year
+    specifically, independent of the line/elevation window; a year already
+    loaded for the current line is reused instantly. **Play years as movie**
+    steps through all years (2020-2277) in a loop, with a selectable **Frame
+    time** (0.8, 1.5 or 3 s per year); it first loads any year not yet
+    loaded for this line (about 1 s each, then cached), and the shared zoom
+    stays as it is. While the movie plays, heads are coloured on one scale
+    across all years (chloride classes are fixed anyway), so colour changes
+    reflect real changes between years. Press **Stop movie**, pick a year,
+    or switch the colour-by view away from LHM to stop it. Choose **LHM colour by**
     (chloride, freshwater head or head); hover a cell for all three values and
     its layer's top/bottom. Thin grey **streamlines** show flow direction from
     a stream-function contouring of the projected horizontal flux (Olsthoorn's

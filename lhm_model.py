@@ -62,6 +62,11 @@ LHM_ZARR_DIR = r"C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr"
 HEAD_VAR, CONC_VAR, BDGFRF_VAR, BDGFFF_VAR = "head", "conc", "bdgfrf", "bdgfff"
 HEAD_FRESH_FOLDER = "head_fresh"
 DEFAULT_YEAR = 2020
+# Only the present-day and future timesteps are offered (earlier spin-up years are ignored).
+MIN_YEAR = 2020
+# Sea-level rise relative to 2020 represented by each timestep of the V35kpslr run (as supplied
+# by the modeller; hardcoded, not read from the model files).
+SEA_LEVEL_RISE_M = {2020: 0.0, 2078: 0.5, 2129: 1.0, 2205: 2.0, 2277: 3.0}
 LAYER_COUNT = 39
 SEEPAGE_LAYER = 10  # bottom Holocene cover layer, per user instruction
 # LHM's top_bot.nc marks an inactive/pinched-out layer at a cell with a
@@ -136,6 +141,12 @@ def select_year(da: xr.DataArray, requested_year: int) -> tuple[xr.DataArray, in
     times = np.asarray(da["time"].values)
     if times.size == 0:
         raise ValueError("This LHM variable has no time steps.")
+    # Timesteps before MIN_YEAR are excluded entirely: never selected, never offered.
+    keep = np.array([_year_of(t) >= MIN_YEAR for t in times.ravel()])
+    if not keep.any():
+        raise ValueError(f"This LHM variable has no time steps from {MIN_YEAR} onwards.")
+    da = da.isel(time=np.flatnonzero(keep))
+    times = np.asarray(da["time"].values)
     years = sorted({_year_of(t) for t in times})
     target = _nearest_time_target(times.ravel()[0], requested_year)
     selected = da.sel(time=target, method="nearest")
@@ -380,7 +391,12 @@ def _lhm_section_uncached(payload: dict) -> dict:
         conc = sample_variable(conc_da, xs, ys, layers=layer_labels)
     except Exception as error:
         return {**common, "status": "error", "error": f"{type(error).__name__}: {error}"}
-    common = {**common, "year": resolved_year, "available_years": available_years}
+    common = {
+        **common, "year": resolved_year, "available_years": available_years,
+        # None for a year without a supplied sea-level value (shown as "unknown", never guessed).
+        "sea_level_rise_m": SEA_LEVEL_RISE_M.get(resolved_year),
+        "sea_level_rise_by_year": {str(year): SEA_LEVEL_RISE_M.get(year) for year in available_years},
+    }
     if resolved_year != requested_year:
         warnings.append(
             f"LHM data for {requested_year} is unavailable; the nearest available year "
@@ -424,6 +440,9 @@ def _lhm_section_uncached(payload: dict) -> dict:
         "warnings": warnings + [
             f"LHM results are shown for {resolved_year} (LHM4.1-ZZ V35kpslr transient run); "
             "select a different year to compare other timesteps/sea-level scenarios.",
+            f"Only timesteps from {MIN_YEAR} onwards are offered. Sea-level rise per year (relative to "
+            "2020: 2020 0 m, 2078 +0.5 m, 2129 +1 m, 2205 +2 m, 2277 +3 m) is a supplied, hardcoded "
+            "correspondence, not read from the model files.",
             "Streamlines are a qualitative stream-function contouring of projected horizontal flux "
             "(Olsthoorn's method, as used by imod.visualize.streamfunction); they show flow direction, "
             "not particle travel time, and flow perpendicular to the line is not represented.",
@@ -449,6 +468,8 @@ def lhm_section(payload: dict) -> dict:
     key = json.dumps({
         "coordinates": list(map(list, line.coords)), "top": options["top"], "bottom": options["bottom"],
         "year": requested_year, "source": source, "topbot": str(topbot_path()),
+        # Bumped when the result format/year policy changes, so older cached results are not reused.
+        "schema": 2, "min_year": MIN_YEAR,
     }, sort_keys=True)
     cached, retrieved, generation = lhm_cache.load("section", key)
     if isinstance(cached, dict):

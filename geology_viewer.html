@@ -146,6 +146,9 @@
       <label for="lhm-colour">LHM colour by</label>
       <select id="lhm-colour"><option value="chloride_g_l">Chloride (g/L)</option><option value="head_fresh">Freshwater head</option><option value="head">Head</option></select>
       <label><input id="lhm-streamlines" type="checkbox" checked> Show streamlines</label>
+      <button id="lhm-play" disabled title="Steps through every LHM year from 2020 onwards (with its sea level) for the current line, loading missing years first, and loops until stopped.">Play years as movie</button>
+      <label for="lhm-frame-ms">Frame time</label>
+      <select id="lhm-frame-ms"><option value="800">0.8 s</option><option value="1500" selected>1.5 s</option><option value="3000">3 s</option></select>
     </div>
     <div class="controls">
       <button id="section-in">Zoom in</button>
@@ -327,7 +330,9 @@ async function requestData(endpoint,payload,onProgress=()=>{},isCurrent=()=>true
   while(response.status===202){
     const identifier=response.data.job_id;
     if(typeof identifier!=="string"||!/^[a-f0-9]{32}$/.test(identifier))throw Error("Server returned an invalid background query ID.");
-    onProgress(`${response.data.status}; ${Math.round((Date.now()-started)/1000)} s`);
+    // Right after a server start, the first requests wait for the libraries to load (~30-60 s).
+    const warming=response.data.warming_up?`; server still starting up (${response.data.warm_up_stage})`:"";
+    onProgress(`${response.data.status}; ${Math.round((Date.now()-started)/1000)} s${warming}`);
     await new Promise(resolve=>setTimeout(resolve,delay));
     delay=Math.min(1000,delay*1.5);
     response=await fetchJSON(`/api/jobs/${identifier}`);
@@ -1025,7 +1030,9 @@ function renderLhmSection({svg,px,py,parent,view},section) {
     return;
   }
   const variable=$("lhm-colour").value||"chloride_g_l";
-  const allValues=lhmReport.layers.flatMap(l=>l[variable].filter(Number.isFinite));
+  // While the year movie plays, heads share one colour scale across all years.
+  const scaleReports=lhmMovie.playing?[...lhmYearReports.values()]:[lhmReport];
+  const allValues=scaleReports.flatMap(report=>report.layers.flatMap(l=>l[variable].filter(Number.isFinite)));
   const headMin=Math.min(...allValues),headMax=Math.max(...allValues);
   const colourFor=value=>!Number.isFinite(value)?"#d6dde0"
     :variable==="chloride_g_l"?salinityColour(value):headColour(value,headMin,headMax);
@@ -1043,6 +1050,9 @@ function renderLhmSection({svg,px,py,parent,view},section) {
     });
   });
   const regisOverlayEntries=renderRegisOverlay(svg,px,py,section);
+  svg.append(svgElement("text",{x:80,y:40,"font-size":16,"font-weight":"bold",fill:"#0f172a",stroke:"white",
+    "stroke-width":4,"paint-order":"stroke","pointer-events":"none","data-source":"lhm-year-label"},
+    `LHM ${lhmReport.year} | ${seaLevelText(lhmReport)}${lhmMovie.playing?" | movie":""}`));
   if($("lhm-streamlines").checked&&lhmReport.streamlines.length){
     const stream=svgElement("g",{"data-source":"lhm-streamlines","clip-path":"url(#section-clip)","pointer-events":"none",
       fill:"none",stroke:"#1f2937","stroke-width":1,"stroke-opacity":.6});
@@ -1240,8 +1250,17 @@ async function loadSalinityOnly() {
 $("load-salinity").onclick=loadSalinityOnly;
 $("download-salinity").onclick=()=>downloadJSON(salinityReport,"salinity-section.json");
 for(const id of ["salinity-percentile","salinity-threshold"])$(id).onchange=renderCombined;
+// Every successfully loaded year for the current line/window, so switching years and the year
+// movie reuse results instead of re-requesting them. Cleared when the line or window changes.
+const lhmYearReports=new Map();
+let lhmYearGeneration=0;
 function clearLhm() {
+  stopLhmMovie(false);lhmYearReports.clear();lhmYearGeneration++;
   lhmReport=null;lhmFailed=false;$("lhm-results").hidden=true;$("download-lhm").disabled=true;
+}
+function seaLevelText(report,year=report?.year) {
+  const rise=report?.sea_level_rise_by_year?.[String(year)];
+  return Number.isFinite(rise)?`sea level ${rise>0?"+":""}${rise} m`:"sea level unknown";
 }
 async function loadLhm(isCurrent=()=>true) {
   $("lhm-results").hidden=false;
@@ -1253,6 +1272,7 @@ async function loadLhm(isCurrent=()=>true) {
       coordinates:coordinates.map(([lat,lon])=>[lon,lat]),
       top:Number($("top").value),bottom:Number($("bottom").value),year:requestedYear,
     },progress=>{$("lhm-status").textContent=`Loading LHM model in the background (${progress})...`;},isCurrent);
+    if(data.status==="ok")lhmYearReports.set(data.year,data);
     lhmReport=data;renderLhm();return data;
   }catch(error){$("lhm-status").textContent=`LHM load failed: ${error.message}`;$("lhm-status").className="error";throw error;}
 }
@@ -1260,23 +1280,25 @@ async function loadLhm(isCurrent=()=>true) {
 // successful load reports the model's real available_years; this constant is used only for
 // that very first request, before the dropdown has anything else to read from.
 const lhmYearFallback=2020;
-function populateLhmYearOptions(availableYears,selectedYear) {
+function populateLhmYearOptions(availableYears,selectedYear,data) {
   const select=$("lhm-year");
   const currentYears=Array.from(select.children,option=>Number(option.value));
   if(currentYears.length===availableYears.length&&currentYears.every((year,i)=>year===availableYears[i])){
     select.value=String(selectedYear);return;
   }
   select.replaceChildren(...availableYears.map(year=>{
-    const option=document.createElement("option");option.value=String(year);option.textContent=String(year);
+    const option=document.createElement("option");option.value=String(year);
+    option.textContent=`${year} (${seaLevelText(data,year)})`;
     return option;
   }));
   select.value=String(selectedYear);
 }
 function renderLhm() {
   const data=lhmReport;
-  if(data.available_years)populateLhmYearOptions(data.available_years,data.year??data.requested_year);
+  if(data.available_years)populateLhmYearOptions(data.available_years,data.year??data.requested_year,data);
+  $("lhm-play").disabled=!(data.status==="ok"&&data.available_years?.length>1);
   if(data.status==="ok"){
-    $("lhm-status").textContent=`LHM ${data.year} loaded${data.from_cache?" (reused from disk cache)":""}: ${data.layers.length} layers, ${data.streamlines.length} streamlines.`;
+    $("lhm-status").textContent=`LHM ${data.year} (${seaLevelText(data)}) loaded${data.from_cache?" (reused from disk cache)":""}: ${data.layers.length} layers, ${data.streamlines.length} streamlines.`;
     $("lhm-status").className="muted";
   }else{
     $("lhm-status").textContent=`LHM model unavailable: ${data.error}`;$("lhm-status").className="error";
@@ -1304,7 +1326,61 @@ async function loadLhmOnly() {
 $("load-lhm").onclick=loadLhmOnly;
 $("download-lhm").onclick=()=>downloadJSON(lhmReport,"lhm-section.json");
 for(const id of ["lhm-colour","lhm-streamlines"])$(id).onchange=renderCombined;
-$("lhm-year").onchange=()=>{clearLhm();return loadLhmOnly();};
+$("lhm-year").onchange=()=>{
+  stopLhmMovie();
+  const cached=lhmYearReports.get(Number($("lhm-year").value));
+  if(cached){lhmReport=cached;renderLhm();return Promise.resolve();}
+  lhmReport=null;lhmFailed=false;
+  return loadLhmOnly();
+};
+// Year movie: steps through every available year (2020 onwards) for the current line, loading
+// any missing year first (each ~1 s, then cached), and loops until paused. Heads are coloured on
+// one scale across all years while playing, so colour changes mean real head changes.
+const lhmMovie={playing:false,preparing:false,timer:null};
+function stopLhmMovie(redraw=true) {
+  clearTimeout(lhmMovie.timer);lhmMovie.timer=null;
+  const wasPlaying=lhmMovie.playing;
+  lhmMovie.playing=false;lhmMovie.preparing=false;
+  $("lhm-play").textContent="Play years as movie";
+  // Back to this year's own head colour scale.
+  if(redraw&&wasPlaying&&$("mode").value==="lhm"&&lhmReport)renderCombined();
+}
+async function playLhmMovie() {
+  if(lhmMovie.playing||lhmMovie.preparing){stopLhmMovie();return;}
+  if(!lhmReport||lhmReport.status!=="ok")return;
+  const generation=lhmYearGeneration,years=[...lhmReport.available_years];
+  lhmMovie.preparing=true;$("lhm-play").textContent="Stop movie";
+  try{
+    for(const [index,year] of years.entries()){
+      if(lhmYearReports.has(year))continue;
+      $("lhm-status").textContent=`Preparing movie: loading LHM ${year} (${index+1}/${years.length})...`;
+      const data=await requestData("/api/lhm-section",{
+        coordinates:coordinates.map(([lat,lon])=>[lon,lat]),
+        top:Number($("top").value),bottom:Number($("bottom").value),year,
+      },()=>{},()=>generation===lhmYearGeneration&&lhmMovie.preparing);
+      if(data.status!=="ok")throw Error(`LHM ${year}: ${data.error}`);
+      lhmYearReports.set(data.year,data);
+    }
+  }catch(error){
+    if(error?.name!=="AbortError"&&generation===lhmYearGeneration){
+      stopLhmMovie();$("lhm-status").textContent=`Movie unavailable: ${error.message}`;$("lhm-status").className="error";
+    }
+    return;
+  }
+  if(generation!==lhmYearGeneration||!lhmMovie.preparing)return;
+  lhmMovie.preparing=false;lhmMovie.playing=true;
+  let index=Math.max(0,years.indexOf(lhmReport.year));
+  const step=()=>{
+    if(!lhmMovie.playing||generation!==lhmYearGeneration)return;
+    if($("mode").value!=="lhm"){stopLhmMovie();return;}  // switching view pauses the movie
+    lhmReport=lhmYearReports.get(years[index]);
+    renderLhm();
+    index=(index+1)%years.length;
+    lhmMovie.timer=setTimeout(step,Number($("lhm-frame-ms").value)||1500);
+  };
+  step();
+}
+$("lhm-play").onclick=playLhmMovie;
 $("refresh-lhm-cache").onclick=async()=>{
   setBusy(true);
   setStatus("Clearing the persistent LHM model cache...");
@@ -1745,11 +1821,12 @@ $("analyze").onclick=async()=>{
     const data=await loadGeologyOnce();
     failures.push(...["geotop","regis"].filter(k=>data[k].status!=="ok"));
   }catch(error){if(error?.name!=="AbortError")failures.push(`models (${error.message})`);}})(),(async()=>{try{
-    const data=await loadHeadsOnce();if(data.status!=="ok")failures.push("BRO heads (incomplete or unavailable)");
-  }catch(error){if(error?.name!=="AbortError")failures.push(`BRO heads (${error.message})`);}})(),(async()=>{try{
+    const data=await loadLhmOnce();if(data.status!=="ok")failures.push("LHM model (unavailable)");
+  }catch(error){if(error?.name!=="AbortError")failures.push(`LHM model (${error.message})`);}})(),(async()=>{try{
     const data=await loadSalinityOnce();if(data.status!=="ok")failures.push("NHI salinity (incomplete or unavailable)");
   }catch(error){if(error?.name!=="AbortError")failures.push(`salinity (${error.message})`);}})()]);
-  setStatus(failures.length?`Completed with source issues: ${failures.join(", ")}. See source details.`:"Hydrogeological section, heads, salinity and flow summary loaded.",failures.length>0);
+  // Measurements (borelogs, heads) follow automatically once the models are in.
+  setStatus(failures.length?`Models loaded with source issues: ${failures.join(", ")}. See source details.`:"Geology, salinity and LHM model loaded; borelogs and heads follow in the background.",failures.length>0);
 };
 $("download").onclick=()=>{
   downloadJSON(report,"geology-section.json");
