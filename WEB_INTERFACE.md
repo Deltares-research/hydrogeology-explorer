@@ -54,9 +54,9 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    tick a box to show that layer's already-loaded markers.
 4. Drawing a line already loads everything automatically (see Automatic
    background loading). **Show hydrogeology along line** starts the three
-   models - geology, local salinity and the LHM model - immediately; borelogs
-   and near-line head measurements from 2000 onward follow in the background
-   once the models are in. Online sources may take a few minutes; status
+   models - geology, local salinity and the LHM model - immediately; near-line
+   head measurements from 2000 onward and then borelogs follow in the
+   background once the models are in. Online sources may take a few minutes; status
    messages show whether a job is queued or running. Right after the server
    has started, the first requests wait for the scientific libraries to load
    (roughly 30-60 s, longer on a cold disk); the status messages then say
@@ -335,8 +335,20 @@ model - are requested together as soon as the line exists, in their own
 server worker pool, so they never wait for BRO network searches. LHM (zarr)
 runs alongside the others; geology and salinity (both compressed NetCDF) take
 turns, which is faster than interleaving them. Only once all three have finished (or failed) does it
-load, one request at a time, individual borehole lithology logs within the
-observation buffer and finally groundwater head measurements.
+start the groundwater head measurements, which take precedence: they run on
+their own server worker, so they never queue behind borelog or map-location
+searches, and download up to four filter series in parallel. Individual
+borehole lithology logs within the observation buffer then load alongside,
+one request at a time.
+
+When the line (or elevation window or buffer) changes while heads are still
+downloading, the page stops waiting for the old request, cancels it on the
+server (`DELETE /api/jobs/{job_id}`) and requests heads for the new line at
+once. The cancelled job stops before its next series download; series it had
+already downloaded stay in the disk cache and are reused if they lie within
+the new corridor. Any other superseded background job is cancelled the same
+way (a queued job never starts; a running model read finishes but its result
+is discarded).
 Borehole and head **locations** across the visible map extent load
 independently of this sequence, as described above.
 
@@ -502,6 +514,8 @@ immediately returns HTTP 202 and a job ID; the client polls
 single HTTP request open. Each browser HTTP call has a 30-second timeout;
 background jobs may run longer, with queued/running and elapsed-time updates.
 HTTP and source errors are displayed, not substituted with empty success.
+`DELETE /api/jobs/{job_id}` (local origin only) cancels a job the page no
+longer needs; a cancelled job reports HTTP 409 with `"cancelled": true`.
 The local server allows four background workers and up to sixteen retained
 jobs; completed jobs expire after five minutes without polling or may be
 evicted to make room. Model reads are serialized to protect their file readers,

@@ -282,7 +282,7 @@ let autoLoadGeneration=0,autoLoadTimer=null;
 let geologyPromise=null,geologyFailed=false;
 let salinityPromise=null,salinityFailed=false;
 let lhmPromise=null,lhmFailed=false;
-let headsPromise=null,headsFailed=false;
+let headsPromise=null,headsPromiseGeneration=-1,headsFailed=false;
 let boreholeAutoPromise=null;
 const boreholeAutoFailedIds=new Set();
 let locationsLoading=false, locationRefreshPending=false, locationGeneration=0, locationTimer=null;
@@ -334,6 +334,12 @@ async function requestData(endpoint,payload,onProgress=()=>{},isCurrent=()=>true
     const warming=response.data.warming_up?`; server still starting up (${response.data.warm_up_stage})`:"";
     onProgress(`${response.data.status}; ${Math.round((Date.now()-started)/1000)} s${warming}`);
     await new Promise(resolve=>setTimeout(resolve,delay));
+    if(!isCurrent()){
+      // Superseded (e.g. a new line was drawn): stop polling and tell the server to drop the
+      // job, so it frees its worker instead of finishing work nobody will look at.
+      fetch(`/api/jobs/${identifier}`,{method:"DELETE"}).catch(()=>{});
+      throw new DOMException("Selection changed","AbortError");
+    }
     delay=Math.min(1000,delay*1.5);
     response=await fetchJSON(`/api/jobs/${identifier}`);
   }
@@ -1482,12 +1488,15 @@ async function loadHeads(isCurrent=()=>true) {
   }
 }
 function loadHeadsOnce() {
-  if(!headsPromise){
+  // A request for an older line never blocks the current one: it is superseded right away
+  // (and cancels itself on the server at its next poll).
+  if(!headsPromise||headsPromiseGeneration!==autoLoadGeneration){
     headsFailed=false;
     const generation=autoLoadGeneration;
-    headsPromise=loadHeads(()=>generation===autoLoadGeneration)
-      .catch(error=>{if(error?.name!=="AbortError")headsFailed=true;throw error;})
-      .finally(()=>{headsPromise=null;queueAutoLoad();});
+    const promise=loadHeads(()=>generation===autoLoadGeneration)
+      .catch(error=>{if(error?.name!=="AbortError"&&generation===autoLoadGeneration)headsFailed=true;throw error;})
+      .finally(()=>{if(headsPromise===promise){headsPromise=null;queueAutoLoad();}});
+    headsPromise=promise;headsPromiseGeneration=generation;
   }
   return headsPromise;
 }
@@ -1798,7 +1807,9 @@ async function autoLoadNext(generation) {
   if(!salinityReport&&!salinityFailed)models.push(loadSalinityOnce());
   if(!lhmReport&&!lhmFailed)models.push(loadLhmOnce());
   if(models.length){Promise.allSettled(models);return;}
-  // Measurements (borelogs, then heads) follow only once every model has settled, one at a time.
+  // Measurements follow once every model has settled: heads first (they start on their own
+  // server worker, not behind borelog downloads), then borelogs one at a time.
+  if(!headReport&&!headsFailed&&!headsPromise)loadHeadsOnce().catch(()=>{});
   if(autoLoadRunning)return;
   autoLoadRunning=true;
   try{
@@ -1810,7 +1821,6 @@ async function autoLoadNext(generation) {
     }else if(locationsLoading){
       return;
     }
-    if(!headReport&&!headsFailed)await loadHeadsOnce();
   }finally{autoLoadRunning=false;}
 }
 $("analyze").onclick=async()=>{
@@ -1825,8 +1835,8 @@ $("analyze").onclick=async()=>{
   }catch(error){if(error?.name!=="AbortError")failures.push(`LHM model (${error.message})`);}})(),(async()=>{try{
     const data=await loadSalinityOnce();if(data.status!=="ok")failures.push("NHI salinity (incomplete or unavailable)");
   }catch(error){if(error?.name!=="AbortError")failures.push(`salinity (${error.message})`);}})()]);
-  // Measurements (borelogs, heads) follow automatically once the models are in.
-  setStatus(failures.length?`Models loaded with source issues: ${failures.join(", ")}. See source details.`:"Geology, salinity and LHM model loaded; borelogs and heads follow in the background.",failures.length>0);
+  // Measurements (heads, then borelogs) follow automatically once the models are in.
+  setStatus(failures.length?`Models loaded with source issues: ${failures.join(", ")}. See source details.`:"Geology, salinity and LHM model loaded; heads and borelogs follow in the background.",failures.length>0);
 };
 $("download").onclick=()=>{
   downloadJSON(report,"geology-section.json");

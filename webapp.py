@@ -17,6 +17,8 @@ from uuid import uuid4
 
 import importlib
 
+from job_control import CANCEL_EVENT, JobCancelled
+
 LOGGER = logging.getLogger(__name__)
 
 # The scientific stack (xarray, geost, geopandas, imod, ...) takes tens of seconds to import.
@@ -87,6 +89,11 @@ WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hydrogeology")
 # (map locations, borelogs, heads) that share WORKERS.
 MODEL_PATHS = {"/api/section", "/api/salinity", "/api/lhm-section"}
 MODEL_WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="hydrogeology-model")
+# Heads have their own worker, so a head download never waits behind borelog or map-location
+# searches on WORKERS (heads take precedence over borelogs). A superseded heads job is cancelled
+# by the page (DELETE /api/jobs/{id}) and stops before its next series download.
+HEAD_PATHS = {"/api/heads"}
+HEAD_WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hydrogeology-heads")
 NETCDF_PATHS = {"/api/section", "/api/salinity"}
 NETCDF_LOCK = threading.Lock()
 MAX_JOBS = 16
@@ -97,16 +104,22 @@ JOB_TTL_SECONDS = 300
 class Job:
     future: Future[tuple[int, dict]]
     last_access: float
+    cancel: threading.Event
 
 
 JOBS: dict[str, Job] = {}
 
 
-def run_query(path: str, reader: Callable[[dict], dict], payload: dict) -> tuple[int, dict]:
+def run_query(
+    path: str, reader: Callable[[dict], dict], payload: dict, cancel: threading.Event | None = None,
+) -> tuple[int, dict]:
     # LHM (zarr) runs concurrently with everything else. Geology and salinity both read
     # compressed NetCDF through the single global HDF5 lock; interleaving them was measured to be
     # ~3x slower than running them back to back (23-30 s vs 7.5 s), so they take turns.
+    token = CANCEL_EVENT.set(cancel)
     try:
+        if cancel is not None and cancel.is_set():
+            raise JobCancelled("The request was cancelled before it started.")
         if path in NETCDF_PATHS:
             with NETCDF_LOCK:
                 data = reader(payload)
@@ -114,11 +127,16 @@ def run_query(path: str, reader: Callable[[dict], dict], payload: dict) -> tuple
             data = reader(payload)
         json.dumps(data, allow_nan=False)
         return 200, data
+    except JobCancelled as error:
+        LOGGER.info("Cancelled background request: %s", path)
+        return 409, {"error": str(error), "cancelled": True}
     except ValueError as error:
         return 400, {"error": str(error)}
     except Exception:
         LOGGER.exception("Hydrogeological request failed: %s", path)
         return 500, {"error": "Hydrogeological query failed; see the server log."}
+    finally:
+        CANCEL_EVENT.reset(token)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -163,6 +181,31 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "Not found"})
 
+    def local_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        return not origin or origin in [
+            f"http://127.0.0.1:{self.server.server_port}",
+            f"http://localhost:{self.server.server_port}",
+        ]
+
+    def do_DELETE(self) -> None:
+        """Cancel a background job whose result the page no longer needs."""
+        if not self.path.startswith("/api/jobs/"):
+            self.send_json(404, {"error": "Not found"})
+            return
+        if not self.local_origin():
+            self.send_json(403, {"error": "Only the local interface may cancel queries."})
+            return
+        identifier = self.path.removeprefix("/api/jobs/")
+        with JOB_LOCK:
+            job = JOBS.pop(identifier, None)
+        if job is None:
+            self.send_json(404, {"error": "Background query expired or was not found."})
+            return
+        job.cancel.set()
+        job.future.cancel()
+        self.send_json(200, {"job_id": identifier, "status": "cancelled"})
+
     def do_POST(self) -> None:
         readers = {
             "/api/section": analyze, "/api/borehole": retrieve_borehole,
@@ -179,11 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in readers:
             self.send_json(404, {"error": "Not found"})
             return
-        origin = self.headers.get("Origin")
-        if origin and origin not in [
-            f"http://127.0.0.1:{self.server.server_port}",
-            f"http://localhost:{self.server.server_port}",
-        ]:
+        if not self.local_origin():
             self.send_json(403, {"error": "Only the local interface may request geological data."})
             return
         try:
@@ -216,9 +255,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(429, {"error": "Too many background queries are pending. Please wait and retry."})
                     return
                 identifier = uuid4().hex
-                pool = MODEL_WORKERS if self.path in MODEL_PATHS else WORKERS
-                future = pool.submit(run_query, self.path, readers[self.path], payload)
-                JOBS[identifier] = Job(future, now)
+                pool = (
+                    MODEL_WORKERS if self.path in MODEL_PATHS
+                    else HEAD_WORKERS if self.path in HEAD_PATHS else WORKERS
+                )
+                cancel = threading.Event()
+                future = pool.submit(run_query, self.path, readers[self.path], payload, cancel)
+                JOBS[identifier] = Job(future, now, cancel)
             self.send_json(202, {"job_id": identifier, "status": "queued"})
             return
         if not ANALYSIS_LOCK.acquire(blocking=False):
@@ -259,7 +302,7 @@ def main() -> None:
         print("\nStopping Hydrogeology explorer.", flush=True)
     finally:
         server.server_close()
-        for pool in (WORKERS, MODEL_WORKERS):
+        for pool in (WORKERS, MODEL_WORKERS, HEAD_WORKERS):
             pool.shutdown(wait=False, cancel_futures=True)
 
 

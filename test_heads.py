@@ -15,6 +15,7 @@ from shapely.geometry import LineString
 
 import heads
 import head_cache
+import job_control
 import webapp
 import test_geology_viewer as viewer_tests
 from test_geology_viewer import request_payload
@@ -362,6 +363,37 @@ class HeadTests(unittest.TestCase):
         self.assertEqual(heads.flow_patterns([shallow, deep])["lateral"], [])
 
 
+    def test_cancelled_job_stops_before_downloading_series(self):
+        inventory = {"locations": [location()], "failures": []}
+        cancel = threading.Event()
+        cancel.set()
+        token = job_control.CANCEL_EVENT.set(cancel)
+        try:
+            with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
+                heads.hpd.GroundwaterObs, "from_bro", return_value=observation(),
+            ) as read, self.assertRaises(job_control.JobCancelled):
+                heads.retrieve_heads(request_payload())
+        finally:
+            job_control.CANCEL_EVENT.reset(token)
+        read.assert_not_called()
+
+    def test_series_download_in_parallel(self):
+        locations = [location(), location(tube_nr=2, id="GMW000000000001_2")]
+        inventory = {"locations": locations, "failures": []}
+        both_started = threading.Barrier(2, timeout=5)
+
+        def from_bro(well_id, tube_nr, **kwargs):
+            both_started.wait()  # deadlocks (BrokenBarrierError) if downloads ran one at a time
+            return observation(tube_nr=tube_nr)
+
+        with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
+            heads.hpd.GroundwaterObs, "from_bro", side_effect=from_bro,
+        ):
+            result = heads.retrieve_heads(request_payload())
+        self.assertEqual([record["tube_nr"] for record in result["filters"]], [1, 2])
+        self.assertEqual(result["failures"], [])
+
+
 class HeadServerTests(unittest.TestCase):
     call = viewer_tests.ServerTests.call
 
@@ -413,6 +445,42 @@ class HeadServerTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["locations"], [])
         finally:
             release.set()
+            if identifier:
+                webapp.JOBS.pop(identifier, None)
+
+    def test_background_job_can_be_cancelled(self):
+        started, finished = threading.Event(), threading.Event()
+        seen = {}
+
+        def slow_heads(payload):
+            started.set()
+            for _ in range(500):
+                job_control.check_cancelled()
+                threading.Event().wait(0.01)
+            seen["completed"] = True
+            return {"status": "ok"}
+
+        identifier = None
+        try:
+            with patch.object(webapp, "retrieve_heads", side_effect=slow_heads):
+                status, body = self.call("POST", "/api/heads", "{}", {"Prefer": "respond-async"})
+                self.assertEqual(status, 202)
+                identifier = json.loads(body)["job_id"]
+                future = webapp.JOBS[identifier].future
+                self.assertTrue(started.wait(5))
+                status, _ = self.call("DELETE", f"/api/jobs/{identifier}", headers={"Origin": "https://example.com"})
+                self.assertEqual(status, 403)
+                status, body = self.call("DELETE", f"/api/jobs/{identifier}")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["status"], "cancelled")
+                code, result = future.result(timeout=5)
+            self.assertEqual(code, 409)
+            self.assertTrue(result["cancelled"])
+            self.assertNotIn("completed", seen)
+            self.assertNotIn(identifier, webapp.JOBS)
+            status, _ = self.call("DELETE", f"/api/jobs/{identifier}")
+            self.assertEqual(status, 404)
+        finally:
             if identifier:
                 webapp.JOBS.pop(identifier, None)
 

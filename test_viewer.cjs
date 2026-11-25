@@ -802,15 +802,15 @@ async function main() {
   await tick(250);
   const modelUrls=pipelineUrls().slice(0,3).sort();
   assert.deepEqual(modelUrls,["/api/lhm-section","/api/salinity","/api/section"]);
-  assert.deepEqual(pipelineUrls().slice(3),["/api/borehole"],
-    "Borehole lithology within the line buffer must load after the models and before head measurements, "+
-    "without re-requesting an already-loaded model.");
+  assert.deepEqual(pipelineUrls().slice(3),["/api/heads","/api/borehole"],
+    "After the models, head measurements must start first (they take precedence), followed by "+
+    "borehole lithology within the line buffer, without re-requesting an already-loaded model.");
   await tick(1000);
   assert.equal(vm.runInContext("boreReport.boreholes.length",context),1);
   assert.equal(vm.runInContext("boreReport.boreholes[0].id",context),"AUTO_BORE");
   await tick(250);
-  assert.deepEqual(pipelineUrls().slice(3),["/api/borehole","/api/heads"],
-    "Head measurements must load last, completing the fully automatic background pipeline.");
+  assert.deepEqual(pipelineUrls().slice(3),["/api/heads","/api/borehole"],
+    "Heads must not be requested twice.");
   await tick(1000);
   assert.equal(vm.runInContext("headReport",context),context.fixture);
   const pipelineRequestCount=pipelineUrls().length;
@@ -831,6 +831,24 @@ async function main() {
   vm.runInContext('map.fire("click",{latlng:{lat:52.20,lng:4.40}});',context);
   assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context)),[[52.30,4.50],[52.20,4.40]],
     "Before anything has loaded for a new line, a second click must extend it, not reset it.");
+
+  // A heads download for a superseded line must not block the new line: the page cancels the
+  // old server job and immediately requests heads for the current line.
+  complete=false;
+  const headsBaseline=requests.length;
+  vm.runInContext("headReport=null;headsFailed=false;loadHeadsOnce().catch(()=>{});",context);
+  await flush();
+  const staleHeads=requests.slice(headsBaseline).filter(request=>request.url==="/api/heads");
+  assert.equal(staleHeads.length,1);
+  const staleJob=[...jobs.entries()].filter(([,url])=>url==="/api/heads").at(-1)[0];
+  vm.runInContext("autoLoadGeneration++;loadHeadsOnce().catch(()=>{});",context);
+  await flush();
+  assert.equal(requests.slice(headsBaseline).filter(request=>request.url==="/api/heads").length,2,
+    "A new line must request its heads at once, not wait for the superseded request to finish.");
+  await tick(1000);
+  assert.ok(requests.some(request=>request.url===`/api/jobs/${staleJob}`&&request.options?.method==="DELETE"),
+    "The superseded heads job must be cancelled on the server so it frees its worker.");
+  complete=true;await tick(1000);
 
   console.log("Viewer checks passed: map-first/background loading, opt-in salinity sites/grouping/retries/stale suppression, percentile overlays/boundaries/hatching/nodata/shared zoom, explicit errors.");
 }

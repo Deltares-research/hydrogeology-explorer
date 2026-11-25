@@ -9,6 +9,7 @@ import json
 import logging
 
 import head_cache
+from job_control import JobCancelled, check_cancelled, current_event
 import hydropandas as hpd
 from lxml import etree
 import numpy as np
@@ -27,6 +28,9 @@ from geology_section import TO_WGS, map_trace, validate_request
 LOGGER = logging.getLogger(__name__)
 START = pd.Timestamp("2000-01-01", tz="UTC")
 GM = SOURCE + "/gm"
+# Head series are independent BRO downloads; a few in parallel cut a corridor's wait several-fold
+# without hammering the service.
+MAX_PARALLEL_SERIES_REQUESTS = 4
 
 
 def metadata_get(url: str, params: dict | None = None) -> requests.Response:
@@ -168,7 +172,10 @@ def search_recent_locations(
         priority_line, priority_buffer = line, buffer
     tiles, tiles_truncated = map_tiles(aligned, priority_line, priority_buffer)
 
+    cancel = current_event()
+
     def fetch(tile):
+        check_cancelled(cancel)
         # A separate session per task: requests.Session is not safe to share across threads.
         with requests.Session() as session:
             return well_tile(session, tile)
@@ -191,13 +198,19 @@ def search_recent_locations(
                         **well, "distance_m": float(line.project(point)) if line is not None else None,
                         "offset_m": float(line.distance(point)) if line is not None else None,
                     }
+            except JobCancelled:
+                raise
             except Exception as error:
                 LOGGER.exception("BRO groundwater location search failed for %s", tile)
                 failures.append({"id": str(tile), "error": f"{type(error).__name__}: {error}"})
     locations = []
     today = datetime.now(timezone.utc).date().isoformat()
     with ThreadPoolExecutor(max_workers=3) as executor:
-        futures = {executor.submit(well_tubes, identifier, today): well for identifier, well in wells.items()}
+        def tubes_of(identifier):
+            check_cancelled(cancel)
+            return well_tubes(identifier, today)
+
+        futures = {executor.submit(tubes_of, identifier): well for identifier, well in wells.items()}
         for future in as_completed(futures):
             well = futures[future]
             try:
@@ -212,6 +225,8 @@ def search_recent_locations(
                         "first_date": min(dossier["first_date"] for dossier in tube["dossiers"]),
                         "last_date": max(dossier["last_date"] for dossier in tube["dossiers"]),
                     })
+            except JobCancelled:
+                raise
             except Exception as error:
                 LOGGER.exception("BRO groundwater metadata failed for %s", well["id"])
                 failures.append({"id": well["id"], "error": f"{type(error).__name__}: {error}"})
@@ -417,33 +432,52 @@ def retrieve_heads(payload: dict) -> dict:
         # Check the true corridor again before any observation download.
         if line.distance(Point(location["x_rd"], location["y_rd"])) > buffer:
             raise ValueError("Groundwater inventory returned a location outside the selected-line buffer.")
-        try:
-            record, retrieved, generation = head_cache.load("head-series", location["id"])
-            cached = record is not None
-            if record is None:
-                obs = hpd.GroundwaterObs.from_bro(
-                    location["well_id"], tube_nr=location["tube_nr"], tmin=START,
-                    tmax=now + timedelta(days=1), crs=28992,
-                    to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
-                )
-                record = normalize_head(obs, location, line, buffer, now)
-                retrieved = now.isoformat()
-                record["retrieved_at"] = retrieved
-                head_cache.store("head-series", location["id"], record, retrieved, generation)
-            if not isinstance(record, dict):
-                raise ValueError("Invalid cached head series. Refresh the BRO head cache.")
-            point = Point(record["x_rd"], record["y_rd"])
-            if record["id"] != location["id"] or record["well_id"] != location["well_id"] or record["tube_nr"] != location["tube_nr"] or record["unit"] != "m NAP":
-                raise ValueError("Cached head series identity/units do not match the requested filter. Refresh the BRO head cache.")
-            if not np.isfinite([point.x, point.y]).all() or line.distance(point) > buffer:
-                raise ValueError("Cached filter coordinates lie outside the selected-line buffer.")
-            records.append({
-                **record, "distance_m": float(line.project(point)), "offset_m": float(line.distance(point)),
-                "retrieved_at": retrieved, "from_cache": cached,
-            })
-        except Exception as error:
-            LOGGER.exception("BRO head retrieval failed for %s", location["id"])
-            failures.append({"id": location["id"], "error": f"{type(error).__name__}: {error}"})
+    cancel = current_event()
+
+    def series(location: dict) -> dict:
+        # Checked before every download, so a cancelled job (the user drew a new line) stops
+        # within one in-flight download per worker. Finished downloads stay cached on disk.
+        check_cancelled(cancel)
+        record, retrieved, generation = head_cache.load("head-series", location["id"])
+        cached = record is not None
+        if record is None:
+            obs = hpd.GroundwaterObs.from_bro(
+                location["well_id"], tube_nr=location["tube_nr"], tmin=START,
+                tmax=now + timedelta(days=1), crs=28992,
+                to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
+            )
+            record = normalize_head(obs, location, line, buffer, now)
+            retrieved = now.isoformat()
+            record["retrieved_at"] = retrieved
+            head_cache.store("head-series", location["id"], record, retrieved, generation)
+        if not isinstance(record, dict):
+            raise ValueError("Invalid cached head series. Refresh the BRO head cache.")
+        point = Point(record["x_rd"], record["y_rd"])
+        if record["id"] != location["id"] or record["well_id"] != location["well_id"] or record["tube_nr"] != location["tube_nr"] or record["unit"] != "m NAP":
+            raise ValueError("Cached head series identity/units do not match the requested filter. Refresh the BRO head cache.")
+        if not np.isfinite([point.x, point.y]).all() or line.distance(point) > buffer:
+            raise ValueError("Cached filter coordinates lie outside the selected-line buffer.")
+        return {
+            **record, "distance_m": float(line.project(point)), "offset_m": float(line.distance(point)),
+            "retrieved_at": retrieved, "from_cache": cached,
+        }
+
+    executor = ThreadPoolExecutor(max_workers=MAX_PARALLEL_SERIES_REQUESTS, thread_name_prefix="heads-series")
+    try:
+        futures = {executor.submit(series, location): location for location in inventory["locations"]}
+        for future in as_completed(futures):
+            location = futures[future]
+            try:
+                records.append(future.result())
+            except JobCancelled:
+                raise
+            except Exception as error:
+                LOGGER.error("BRO head retrieval failed for %s", location["id"], exc_info=error)
+                failures.append({"id": location["id"], "error": f"{type(error).__name__}: {error}"})
+    finally:
+        # On cancellation, drop queued downloads instead of waiting for them.
+        executor.shutdown(wait=True, cancel_futures=True)
+    failures.sort(key=lambda failure: failure["id"])
     records.sort(key=lambda record: (record["distance_m"], record["tube_nr"]))
     return {
         "status": "partial" if records and failures else "error" if failures else "ok",
