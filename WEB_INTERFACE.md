@@ -87,6 +87,10 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    so right-button dragging is uninterrupted. **Reset section view** restores the full extent.
    Distance/elevation ticks update with the zoom; source cells are clipped to
    the visible plot, without resampling data or changing the interpretation.
+   The **Hydrogeological cross-section** card is always shown: before any
+   section data has arrived it holds an empty frame of the same size, saying
+   "Draw a line on the map..." or "Loading the cross-section...", so the page
+   does not jump when geology loads.
    In the lithology/stratigraphy view, REGIS and GeoTOP cells are painted as
    one image (a canvas) rather than tens of thousands of SVG elements, and
    their tooltip is built only for the cell under the pointer (same text as

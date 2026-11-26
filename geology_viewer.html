@@ -127,7 +127,7 @@
       <p class="warning">The combined section overlays observations on models. Loading borelogs does not automatically validate the geological interpretation.</p>
     </aside>
   </div>
-  <section id="combined-results" class="card" hidden>
+  <section id="combined-results" class="card">
     <h2>Hydrogeological cross-section</h2>
     <label for="mode">Colour by</label>
     <select id="mode"><option value="lithology">Lithology</option><option value="stratigraphy">Stratigraphic unit</option><option value="salinity">Groundwater salinity (chloride)</option><option value="lhm">LHM fresh-salt model</option></select>
@@ -351,6 +351,7 @@ async function requestData(endpoint,payload,onProgress=()=>{},isCurrent=()=>true
   return response.data;
 }
 function syncControls() {
+  if(!sectionData())renderSectionPlaceholder();
   // Load buttons are always available (not gated on a shared "busy" flag) so you can jump
   // ahead of the background auto-load queue or trigger another resource while one is in
   // flight; each load function de-duplicates against any already-running fetch for the same
@@ -830,12 +831,25 @@ function modelCellTooltip(distance,elevation,mode) {
   }
   return "";
 }
+// The cross-section card is always shown: until a line has section data, an empty frame of the
+// same size holds its place (so the page does not jump when geology arrives) and says why.
+function renderSectionPlaceholder() {
+  const parent=$("combined-chart"),loading=coordinates.length>=2;
+  const message=!loading?"Draw a line on the map to show the cross-section here."
+    :geologyFailed&&salinityFailed&&lhmFailed?"The cross-section could not be loaded; see the status messages."
+    :"Loading the cross-section...";
+  const svg=svgElement("svg",{viewBox:"0 0 1120 420",class:"chart",role:"img","aria-label":message,"data-source":"section-placeholder"});
+  svg.append(svgElement("rect",{x:70,y:20,width:1030,height:340,fill:"#f2f6f8",stroke:"#dce5e8","stroke-dasharray":loading?"":"6 4"}));
+  svg.append(svgElement("text",{x:585,y:195,"text-anchor":"middle","font-size":16,fill:"#475569"},message));
+  svg.append(svgElement("text",{x:585,y:410,"text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Distance from A (km)"));
+  svg.append(svgElement("text",{transform:"translate(16 190) rotate(-90)","text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Elevation (m NAP)"));
+  parent.replaceChildren(svg);
+}
 function renderCombined() {
   const section=sectionData();
   $("salinity-controls").hidden=$("mode").value!=="salinity";
   $("lhm-controls").hidden=$("mode").value!=="lhm";
-  $("combined-results").hidden=!section;
-  if(!section){$("combined-chart").replaceChildren();hideSectionPointer();return;}
+  if(!section){renderSectionPlaceholder();hideSectionPointer();return;}
   const mode=$("mode").value,{svg,px,py,parent,view}=chartFrame("combined-chart",
     mode==="salinity"?"Groundwater chloride section with percentile uncertainty and observations":
     mode==="lhm"?"LHM fresh-salt model section with heads, chloride and streamlines":
@@ -1856,6 +1870,7 @@ function loadBoreholesAutoOnce() {
 // head measurements. Coring/head locations load independently via queueLocations.
 // Runs only when nothing else (an explicit button action) currently has exclusive control.
 function queueAutoLoad() {
+  if(!sectionData())renderSectionPlaceholder();
   clearTimeout(autoLoadTimer);
   autoLoadTimer=setTimeout(()=>autoLoadNext(autoLoadGeneration),250);
 }

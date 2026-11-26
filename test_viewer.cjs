@@ -147,7 +147,17 @@ async function main() {
   await tick(250);
   assert.deepEqual(requests.map(request=>request.url).sort(),["/api/head-locations","/api/locations"]);
   assert.equal(vm.runInContext("locationsLoading",context),true);
+  // The cross-section card is always there: an empty placeholder frame until data arrives.
+  const placeholder=()=>{
+    const node=element("combined-chart").children[0];
+    return node?.attributes?.["data-source"]==="section-placeholder"?node.children.find(child=>child.attributes?.["font-size"]==="16").textContent:null;
+  };
+  vm.runInContext("syncControls();",context);
+  assert.notEqual(element("combined-results").hidden,true,"The cross-section card must be visible before any line is drawn.");
+  assert.equal(placeholder(),"Draw a line on the map to show the cross-section here.");
   vm.runInContext("coordinates=[[52.26,4.46],[52.26,4.48]];syncControls();",context);
+  assert.equal(placeholder(),"Loading the cross-section...",
+    "With a line drawn but no section data yet, the placeholder must say the section is loading.");
   assert.equal(element("analyze").disabled,false,"Background location lookups must not disable transect analysis.");
   assert.equal(element("load-heads").disabled,false);
   assert.equal(element("load-salinity").disabled,false);
@@ -244,7 +254,7 @@ async function main() {
   assert.equal(typeof headMarker.popup,"function","Head popup DOM must be deferred until the marker opens.");
   assert.ok(headMarker.popup().children.some(node=>node.textContent?.includes("Median head: 1.50")));
   assert.equal(element("head-results").hidden,false);
-  assert.equal(element("combined-results").hidden,false);
+  assert.notEqual(element("combined-results").hidden,true);
   const svg=element("combined-chart").children[0];
   const headLayer=svg.children.find(node=>node.attributes?.["data-source"]==="heads");
   const glyph=headLayer.children[0];
