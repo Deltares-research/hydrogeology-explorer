@@ -1,0 +1,13 @@
+# Settings used by the test suite (loaded by test_support.py). The paths deliberately point at
+# files that do not exist: tests mock every file read, and must not depend on local data.
+[paths]
+geotop = "missing-test-data/geotop.nc"
+geotop_tiled = "missing-test-data/geotop_tiled.nc"
+regis = "missing-test-data/REGIS.nc"
+regis_tiled = "missing-test-data/REGIS_tiled.nc"
+geotop_k_table = "missing-test-data/TNO_k_table.csv"
+geotop_k_table_legacy = "missing-test-data/GeoTOP_k_values.csv"
+chloride_3d = "missing-test-data/3dchloride.nc"
+salinity_measurements = "missing-test-data/measurements.gpkg"
+lhm_zarr = "missing-test-data/lhm.zarr"
+lhm_topbot = "missing-test-data/top_bot.nc"

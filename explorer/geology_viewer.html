@@ -1,0 +1,2094 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hydrogeological system analysis | Hydrogeology explorer</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #193644; background: #edf3f4; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    /* Always reserve the scrollbar's width, so the page (and the section's scale) does not
+       change width when content height changes, e.g. when switching the section mode. */
+    html { overflow-y: scroll; scrollbar-gutter: stable; }
+    /* The salinity and LHM option rows share one slot of constant height (the taller of the two),
+       so switching the section mode never moves the chart: an inactive row is invisible but
+       keeps its space. */
+    /* Colour-by dropdown and the salinity/LHM options share one row, to the right of the dropdown. */
+    .mode-row { margin-top: 0; }
+    .mode-row label { margin: 0; }
+    .mode-controls { display: grid; flex: 1 1 0; min-width: 0; }
+    .mode-controls > .controls { margin-top: 0; }
+    .section-cursor { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 1.4em; line-height: 1.4em; }
+    .mode-controls > * { grid-area: 1 / 1; }
+    .mode-controls > [hidden] { display: flex; visibility: hidden; }
+    header { padding: 22px 4%; background: #133e4b; color: white; }
+    header p { color: #c4dee4; margin: 6px 0 0; }
+    h1 { font-size: 25px; margin: 0; }
+    h2 { font-size: 20px; margin: 0 0 12px; }
+    h3 { font-size: 16px; }
+    main { max-width: 1500px; margin: auto; padding: 22px; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 315px; gap: 18px; }
+    .card { background: white; border: 1px solid #d6e1e4; border-radius: 12px; padding: 20px; margin-bottom: 18px; }
+    #map { height: 68vh; min-height: 440px; border-radius: 9px; cursor: crosshair; }
+    #map-status-details > summary { color: #475569; font-size: 14px; cursor: pointer; }
+    button, select, input, textarea { font: inherit; border-radius: 6px; border: 1px solid #aac0c7; padding: 9px; }
+    textarea { width: 100%; resize: vertical; }
+    button { cursor: pointer; background: #edf4f5; color: #183c48; }
+    button.primary { background: #086d79; color: white; border-color: #086d79; }
+    button:disabled { opacity: .5; cursor: wait; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+    label { display: block; font-size: 14px; margin: 14px 0 6px; }
+    input[type=number] { width: 100%; }
+    .muted, small { color: #516c76; font-size: 13px; }
+    #status { padding: 12px 0; min-height: 48px; }
+    .error { color: #a32323; }
+    .warning { color: #7d5411; background: #fff7e7; padding: 10px 14px; border-radius: 6px; }
+    .badge { display: inline-block; font-size: 12px; padding: 5px 8px; background: #e6f4f2; border-radius: 5px; }
+    .chart { width: 100%; height: auto; display: block; }
+    #section-tooltip { position: fixed; z-index: 1000; pointer-events: none; max-width: 480px; white-space: pre-line;
+      background: #fff; border: 1px solid #94a3b8; border-radius: 4px; padding: 5px 7px; font-size: 12px;
+      box-shadow: 0 2px 6px rgba(15,23,42,.18); }
+    .section-layout { display: grid; grid-template-columns: minmax(0,1fr) 250px; gap: 14px; align-items: start; }
+    .locator { position: sticky; top: 12px; }
+    #section-map { height: 230px; border: 1px solid #aac0c7; border-radius: 8px; }
+    .profile-crosshair { background: white; border: 2px solid #bf164f; border-radius: 50%; box-shadow: 0 0 0 2px white; pointer-events: none; }
+    .profile-crosshair::before, .profile-crosshair::after { content: ""; position: absolute; background: #bf164f; }
+    .profile-crosshair::before { width: 28px; height: 2px; left: -6px; top: 7px; }
+    .profile-crosshair::after { width: 2px; height: 28px; left: 7px; top: -6px; }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin: 12px 0; }
+    .swatch { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: middle; }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { padding: 10px; text-align: left; border-bottom: 1px solid #e0e9ec; }
+    th { background: #f0f6f7; }
+    details { margin: 14px 0; overflow-wrap: anywhere; }
+    summary { cursor: pointer; }
+    .summary p { line-height: 1.65; }
+    a { color: #086d79; }
+    [hidden] { display: none !important; }
+    @media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } main { padding: 12px; } #map { height: 360px; } }
+    @media (max-width: 700px) { .section-layout { grid-template-columns: 1fr; } .locator { position: static; grid-row: 1; } #section-map { height: 160px; } }
+  </style>
+</head>
+<body>
+<div id="app-config" data-sources="{}" hidden></div>
+<header>
+  <h1>Hydrogeological system analysis</h1>
+  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model</p>
+</header>
+<main>
+  <div class="workspace">
+    <section class="card">
+      <h2>1. Select your transect</h2>
+      <p class="muted">Click the map to add vertices, from A to B; double-click to finish. A finished line stays until you press Clear line. Pan and zoom normally.</p>
+      <div id="map" data-center="[52.26084998269849,4.476727057963672]" data-zoom="13" aria-label="Map for drawing a geological transect"></div>
+      <div class="controls">
+        <button id="undo" disabled>Undo last point</button>
+        <button id="clear" disabled>Clear line</button>
+        <button id="example" disabled>Example near map centre</button>
+        <button id="fit-bores" disabled>Zoom to boreholes</button>
+        <span id="line-info" class="muted">No line selected</span>
+      </div>
+      <div class="legend" aria-label="Observation map legend">
+        <span><i class="swatch" style="background:#8c3a9d"></i>BHR-G geological borehole</span>
+        <span><i class="swatch" style="background:#df7b21"></i>BHR-GT geotechnical coring</span>
+        <span><i class="swatch" style="background:#2a9d6f"></i>BHR-P pedological/soil boring</span>
+        <span><i class="swatch" style="border:2px solid #b45309"></i>Under review</span>
+        <span><i class="swatch" style="background:#1261a0"></i>Groundwater filter with data since 2000</span>
+        <span><i class="swatch" style="background:#b83280"></i>Salinity analysis site (ANA)</span>
+        <span><i class="swatch" style="background:#795548"></i>Salinity geophysical site</span>
+        <span><i class="swatch" style="background:#5b21b6"></i>Salinity analysis + geophysics</span>
+      </div>
+      <details id="map-status-details">
+        <summary id="map-status-summary">Map data status and sources</summary>
+        <p id="map-bore-status" class="muted" role="status" aria-live="polite">Loading BRO borehole locations for the visible map extent...</p>
+        <p id="map-head-status" class="muted" role="status" aria-live="polite">Groundwater monitoring locations load from recent BRO dossier metadata.</p>
+        <details><summary>Groundwater location search details</summary><div id="map-head-sources"></div></details>
+        <p id="map-salinity-status" class="muted" role="status" aria-live="polite">Enable Salinity measurement locations in the map layer control to show analyses and geophysical sites.</p>
+        <details>
+          <summary>Salinity location source details</summary>
+          <div id="map-salinity-sources"></div>
+          <button id="reload-salinity-locations" disabled>Reload visible salinity locations</button>
+        </details>
+      </details>
+    </section>
+    <aside class="card">
+      <h2>2. Analyse the system</h2>
+      <span class="badge">RD New / EPSG:28992</span>
+      <label for="top">Upper elevation (m NAP)</label>
+      <input id="top" type="number" value="20" min="-499" max="150" step="0.5">
+      <label for="bottom">Lower elevation (m NAP)</label>
+      <input id="bottom" type="number" value="-150" min="-500" max="149" step="0.5">
+      <p class="muted">Elevations, not depths below ground. Positive is upward; 0 m is NAP.</p>
+      <button id="analyze" class="primary" disabled>Show hydrogeology along line</button>
+      <div id="status" role="status" aria-live="polite">Draw a line or load the example.</div>
+      <p class="muted">100 m sample spacing (approximately). Lines: at least 100 m, up to 500 vertices, no maximum length. Borehole/head location searches across the visible map extent have their own, independent size limit (zoom in if they report the extent is too large); the cross-section itself keeps working regardless. Online model requests can take a few minutes.</p>
+      <p class="muted">Local NetCDF files are preferred. Any online fallback or failed source is reported.</p>
+      <label for="bore-buffer">Observation distance from line (m)</label>
+      <input id="bore-buffer" type="number" value="250" min="25" max="500" step="25">
+      <details id="manual-tools">
+        <summary>Manual loading and caches</summary>
+        <p class="muted">Everything loads automatically; these are only needed to force a reload or clear a disk cache.</p>
+        <div class="controls">
+          <button id="load-bores" disabled title="BRO locations in the visible map extent load automatically in the background, including records under review. Enable &quot;BRO borehole locations&quot; in the map layer control to show them; it starts unchecked. Locations only are requested; click a marker within the selected-line buffer to load its lithology. Legacy DINO records are not included.">Reload boreholes</button>
+          <button id="refresh-geology-cache" disabled title="Borehole locations, downloaded logs and GeoTOP/REGIS sections are kept on disk across restarts. Refresh to discover changed source data; then reload the section or individual logs. The head cache is separate.">Refresh geology cache</button>
+          <button id="load-nomenclator" disabled title="Depositional age and environment are sourced from the DINOloket stratigraphic nomenclator, kept on disk indefinitely once loaded. This is a one-time fetch of about 40 formation pages (requires internet access); section analysis never fetches it automatically.">Load DINOloket reference</button>
+        </div>
+        <div class="controls">
+          <button id="load-heads" disabled title="Head measurements from 2000 to now load for filters within the same line buffer, automatically with the section or separately here. Blue map markers indicate recent dossier coverage, not downloaded series. Enable &quot;Groundwater heads (2000-present)&quot; in the map layer control to show them; it starts unchecked.">Load heads</button>
+          <button id="refresh-head-cache" disabled title="Head locations and downloaded measurements are kept on disk across restarts until you refresh. This clears all cached BRO head data and reloads visible locations; load heads again to download updated series.">Refresh head cache</button>
+        </div>
+        <div class="controls">
+          <button id="load-salinity" disabled title="Local NHI chloride and historical analyses/geophysical estimates load with the section or separately here. Select Groundwater salinity in the section dropdown to view them.">Load salinity</button>
+          <button id="load-lhm" disabled title="Samples the LHM4.1-ZZ transient fresh-salt model run (head, freshwater head, chloride) for the selected year along the line and derives flow-direction streamlines. Select LHM fresh-salt model in the section dropdown to view them.">Load LHM model</button>
+          <button id="refresh-lhm-cache" disabled title="LHM section results are kept on disk across restarts until you refresh. Source IDF/NetCDF files are not monitored for changes.">Refresh LHM cache</button>
+        </div>
+      </details>
+      <p id="nomenclator-status" class="muted" role="status" aria-live="polite"></p>
+      <p class="warning">The combined section overlays observations on models. Loading borelogs does not automatically validate the geological interpretation.</p>
+    </aside>
+  </div>
+  <section id="combined-results" class="card">
+    <h2>Hydrogeological cross-section</h2>
+    <div class="controls mode-row">
+      <label for="mode">Colour by</label>
+      <select id="mode"><option value="lithology">Lithology</option><option value="stratigraphy">Stratigraphic unit</option><option value="salinity">Groundwater salinity (chloride)</option><option value="lhm">LHM fresh-salt model</option></select>
+      <div class="mode-controls">
+      <div id="salinity-controls" class="controls" hidden>
+        <label for="salinity-percentile">Salinity view</label>
+        <select id="salinity-percentile">
+          <option value="combined">p50 + p25/p50/p75 uncertainty overlay</option>
+          <option value="p25">p25 chloride</option><option value="p50">p50 chloride</option><option value="p75">p75 chloride</option>
+        </select>
+        <label for="salinity-threshold">Uncertainty threshold</label>
+        <select id="salinity-threshold"><option value="1">1 g/L (brackish/saline)</option><option value="5">5 g/L boundary</option><option value="0.15">0.15 g/L (fresh/brackish)</option></select>
+      </div>
+      <div id="lhm-controls" class="controls" hidden>
+        <label for="lhm-year">LHM year</label>
+        <select id="lhm-year"><option value="2020">2020</option></select>
+        <label for="lhm-colour">LHM colour by</label>
+        <select id="lhm-colour"><option value="chloride_g_l">Chloride (g/L)</option><option value="head_fresh">Freshwater head</option><option value="head">Head</option></select>
+        <label><input id="lhm-streamlines" type="checkbox" checked> Show streamlines</label>
+        <button id="lhm-play" disabled title="Steps through every LHM year from 2020 onwards (with its sea level) for the current line, loading missing years first, and loops until stopped.">Play years as movie</button>
+        <label for="lhm-frame-ms">Frame time</label>
+        <select id="lhm-frame-ms"><option value="800">0.8 s</option><option value="1500" selected>1.5 s</option><option value="3000">3 s</option></select>
+      </div>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="section-in">Zoom in</button>
+      <button id="section-out">Zoom out</button>
+      <button id="section-reset">Reset section view</button>
+    </div>
+    <p id="section-cursor" class="muted section-cursor" aria-live="off">Move over the section to inspect a position.</p>
+    <div class="section-layout">
+      <div id="combined-chart"></div>
+      <div id="section-tooltip" role="tooltip" hidden></div>
+      <aside class="locator">
+        <h3>Profile location</h3>
+        <div id="section-map" aria-label="Miniature map showing profile cursor position"></div>
+        <p id="locator-status" class="muted">Move over the section: red crosshair = last inspected position along the line.</p>
+      </aside>
+    </div>
+    <p id="combined-status" class="muted"></p>
+    <p class="muted">Scroll over the section to zoom at your pointer. Drag with the left or right mouse button to pan; release to update the view. Move your mouse over the section to see its transect position on the map.</p>
+    <p class="muted">REGIS II, GeoTOP and observed borelogs share the distance and m NAP axes. Groundwater screens are blue vertical bars; the coloured screen midpoint labels its median head (h). An open diamond shows that head elevation, connected to the screen by a dashed line. Screen elevation is not head elevation.</p>
+    <p class="muted">Salinity mode shows NHI chloride (g/L): choose p25, p50, p75 or the combined uncertainty overlay. In combined view, p50 colours remain visible beneath hatching where p25-p75 straddles the chosen threshold and three styled percentile boundaries. Circles show analyses; diamonds show geophysical estimates. Hover for all three percentiles, dates and off-line distances. Grey is no data.</p>
+    <p class="muted">LHM mode shows the LHM4.1-ZZ transient fresh-salt model run for a selected year (LHM year): colour by chloride, freshwater head or head; thin grey lines are flow-direction streamlines (not particle travel paths). Hover a cell for all three values and layer bounds. Where BRO heads are also loaded, every loaded screen is shown as a blue bar, as in the lithology/stratigraphy section; as in the lithology section, a circle at each screen's midpoint leads to a diamond at its median head, and here the circle is coloured by the difference with the nearest LHM layer's head (grey where no LHM layer exists at that depth).</p>
+    <p class="warning">In lithology mode, REGIS aquifers are simplified to sand and aquitards to clay. This is a hydrogeological display convention, not a measured lithology. Complex/unclassified units remain grey. Borelogs always retain their observed soil descriptions.</p>
+  </section>
+  <section id="salinity-results" class="card" hidden>
+    <div class="controls" style="margin:0 0 12px">
+      <h2 style="margin:0;flex:1">Groundwater salinity &mdash; NHI fresh-salt</h2>
+      <button id="download-salinity" disabled>Download salinity (JSON)</button>
+    </div>
+    <p id="salinity-status" role="status" aria-live="polite"></p>
+    <div id="salinity-summary" class="summary"></div>
+    <h3>Percentile uncertainty</h3>
+    <div id="salinity-uncertainty" class="summary"></div>
+    <div id="salinity-uncertainty-table" class="table-wrap"></div>
+    <h3>Uncertainty in the 1 and 5 g/L boundary elevations</h3>
+    <div id="salinity-boundary-depths" class="summary"></div>
+    <div id="salinity-boundary-table" class="table-wrap"></div>
+    <details><summary>Projected analyses and geophysical results</summary><div id="salinity-table" class="table-wrap"></div></details>
+    <div id="salinity-sources"></div>
+  </section>
+  <section id="lhm-results" class="card" hidden>
+    <div class="controls" style="margin:0 0 12px">
+      <h2 style="margin:0;flex:1">LHM fresh-salt model</h2>
+      <button id="download-lhm" disabled>Download LHM section (JSON)</button>
+    </div>
+    <p id="lhm-status" role="status" aria-live="polite"></p>
+    <h3>Head comparison at BRO screens (nearest LHM layer)</h3>
+    <div id="lhm-head-comparison" class="table-wrap"></div>
+    <div id="lhm-sources"></div>
+  </section>
+  <section id="head-results" class="card" hidden>
+    <div class="controls" style="margin:0 0 12px">
+      <h2 style="margin:0;flex:1">Groundwater flow patterns &mdash; measured heads</h2>
+      <button id="download-heads">Download heads (JSON)</button>
+    </div>
+    <p id="head-status" role="status" aria-live="polite"></p>
+    <div id="head-flow" class="summary"></div>
+    <div id="head-table" class="table-wrap"></div>
+    <details>
+      <summary>Screen-aware hydraulic-head comparisons</summary>
+      <div id="head-comparisons" class="table-wrap"></div>
+    </details>
+    <div id="head-sources"></div>
+  </section>
+  <section id="bore-results" class="card" hidden>
+    <div class="controls" style="margin:0 0 12px">
+      <h2 style="margin:0;flex:1">Observed borelogs / corings &mdash; BRO</h2>
+      <button id="download-bores">Download borelogs (JSON)</button>
+    </div>
+    <p id="bore-status" role="status" aria-live="polite"></p>
+    <p class="muted">Columns in the combined figure are projected onto the line, not interpolated. Only logs with a NAP reference elevation are overlaid. Select a map marker or a borehole below for its full depth log.</p>
+    <label for="bore-select">Select a borehole / coring</label>
+    <select id="bore-select" style="max-width:100%"></select>
+    <div id="bore-details"></div>
+    <div id="bore-log"></div>
+    <div id="bore-intervals" class="table-wrap"></div>
+    <div id="bore-sources"></div>
+  </section>
+  <div id="results" hidden>
+    <section class="card">
+      <div class="controls" style="margin:0 0 12px">
+        <h2 style="margin:0;flex:1">Geological interpretation</h2>
+        <button id="download">Download section data (JSON)</button>
+      </div>
+      <div id="metadata" class="muted"></div>
+      <div id="interpretation" class="summary"></div>
+      <h3>Holocene cover hydraulic resistance</h3>
+      <div id="cover-hydraulics"></div>
+    </section>
+    <section class="card">
+      <h2>GeoTOP &mdash; units and source</h2>
+      <div id="geotop-table" class="table-wrap"></div>
+      <div id="geotop-source"></div>
+    </section>
+    <section class="card">
+      <h2>REGIS II &mdash; layers and source</h2>
+      <div id="regis-table" class="table-wrap"></div>
+      <div id="regis-source"></div>
+    </section>
+  </div>
+  <section class="card" aria-labelledby="data-chat-title" hidden>
+    <h2 id="data-chat-title">Ask about the visible data</h2>
+    <p id="data-chat-status" class="warning" role="status">AI chat is not available yet: no AI service has been configured. Questions cannot be sent and no data is transmitted.</p>
+    <label for="data-chat-question">Your question (draft only)</label>
+    <textarea id="data-chat-question" rows="3" maxlength="4000" aria-describedby="data-chat-status data-chat-scope" placeholder="For example: How uncertain is the depth of the 1 g/L boundary in this section?"></textarea>
+    <div class="controls"><button id="data-chat-send" disabled title="Configure an approved AI service before sending questions.">Ask AI (not configured)</button></div>
+    <p id="data-chat-scope" class="muted">When configured, chat will use only loaded visible-data summaries and the current cross-section extent, not raw measurement series. AI-generated interpretations will need checking against source data and uncertainty warnings.</p>
+  </section>
+  <p class="muted">Models: TNO / Geological Survey of the Netherlands.
+    <a href="https://www.dinoloket.nl/stratigrafische-nomenclator" target="_blank" rel="noreferrer">Stratigraphic nomenclature</a>.
+    Basemap: OpenStreetMap contributors. Map tiles and Leaflet assets require internet; geological analysis runs locally.</p>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// Data sources switched off in config.toml ([sources]) are neither requested nor offered. The
+// server writes them into #app-config when it serves the page; opened standalone, all are on.
+const SOURCES=(()=>{try{return JSON.parse($("app-config")?.dataset?.sources||"{}");}catch{return {};}})();
+const sourceOn=name=>SOURCES[name]!==false;
+const geologyOn=()=>sourceOn("geotop")||sourceOn("regis");
+// Must match geology_section.py's MAX_LINE_VERTICES: a long, bent transect still needs enough
+// vertices to represent its path even though there is no maximum line length.
+const MAX_LINE_VERTICES = 500;
+let map, drawn, markers, boreMarkers, coordinates = [], report = null, boreReport = null, busy = false;
+let headMarkers, headLocations=null, headReport=null, headLocationBoundsKey="";
+let salinityReport=null;
+let lhmReport=null;
+let salinityMarkers,salinityLocations=null,salinityLocationBoundsKey="";
+let salinityLocationsLoading=false,salinityRefreshPending=false,salinityLocationGeneration=0,salinityLocationTimer=null;
+// Progressive background loading: once a line exists, work through geology, salinity, LHM,
+// borehole logs and head measurements in priority order whenever nothing else is in flight,
+// without requiring explicit button presses. autoLoadGeneration only changes when the line,
+// elevation window or observation buffer changes, so in-flight background fetches started for
+// a since-changed selection are discarded instead of overwriting newer state.
+let autoLoadGeneration=0,autoLoadTimer=null;
+let geologyPromise=null,geologyFailed=false;
+let salinityPromise=null,salinityFailed=false;
+let lhmPromise=null,lhmFailed=false;
+let headsPromise=null,headsPromiseGeneration=-1,headsFailed=false;
+let boreholeAutoPromise=null;
+const boreholeAutoFailedIds=new Set();
+let locationsLoading=false, locationRefreshPending=false, locationGeneration=0, locationTimer=null;
+// While a newer location refresh is queued but blocked behind an older, still-running search
+// (locationsLoading already true), that older search's own progress updates are suppressed
+// (its captured generation no longer matches locationGeneration), which previously left the
+// status text frozen on a stale placeholder with no sign anything was happening. This
+// self-rescheduling ticker fills that gap with a live elapsed-time message until the newer
+// request actually starts, then stops rescheduling itself.
+let locationQueuedAt=null, locationActiveGeneration=null, locationWaitTimer=null;
+function tickLocationWaiting() {
+  if(locationQueuedAt===null||!locationsLoading||locationActiveGeneration===locationGeneration)return;
+  const waitedS=Math.round((Date.now()-locationQueuedAt)/1000);
+  const message=`Updating borehole/head locations for the new selection (${waitedS} s; waiting for an earlier search to finish)...`;
+  $("map-bore-status").textContent=message;$("map-bore-status").className="muted";
+  $("map-head-status").textContent=message;$("map-head-status").className="muted";
+  locationWaitTimer=setTimeout(tickLocationWaiting,1000);
+}
+let sectionView=null, sectionPointer=null, miniMap=null, miniLine=null, miniPointer=null, miniLocations=null;
+// The profile (locator) map and the section zoom follow each other. miniSyncing marks map moves
+// made by the page itself, so they are not mistaken for the user zooming/panning the map;
+// miniViewKey is the line + horizontal section extent the map was last fitted to.
+let miniSyncing=false, miniViewKey="";
+// Basemaps for the main map's layer control; the profile-location map uses the same choice.
+const BASEMAPS={
+  "OpenStreetMap":["https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}],
+  "Aerial photo (PDOK, current)":["https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg",
+    {maxZoom:19,maxNativeZoom:19,attribution:'Aerial photo &copy; <a href="https://www.pdok.nl/">PDOK</a> / Beeldmateriaal Nederland'}],
+  "Satellite (Esri World Imagery)":["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {maxZoom:19,maxNativeZoom:18,attribution:"Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS user community"}],
+};
+let currentBasemap="OpenStreetMap", miniBasemap=null;
+function basemapLayer(name) {
+  const [url,options]=BASEMAPS[name];
+  return L.tileLayer(url,options);
+}
+const boreRenderer=typeof L!=="undefined"?L.canvas({padding:.5}):null;
+const boreholeColours={"BHR-G":"#8c3a9d","BHR-GT":"#df7b21","BHR-P":"#2a9d6f"};
+const lithColours = {0:"#aeafb0",1:"#8a593b",2:"#6fa76a",3:"#b4b578",5:"#fff09b",6:"#efc451",7:"#dd973e",8:"#d17678",9:"#94ccd5"};
+const unitColour = code => `hsl(${Array.from(String(code)).reduce((h,c) => (h*31+c.charCodeAt(0))%360,0)},48%,66%)`;
+function text(tag, value, cls) {
+  const node = document.createElement(tag); node.textContent = value;
+  if (cls) node.className = cls;
+  return node;
+}
+function setStatus(message, error=false) { $("status").textContent=message; $("status").className=error?"error":""; }
+async function fetchJSON(url,options={}) {
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+  try{
+    const response=await fetch(url,{...options,signal:controller.signal});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);
+    return {status:response.status,data};
+  }finally{clearTimeout(timer);}
+}
+async function requestData(endpoint,payload,onProgress=()=>{},isCurrent=()=>true) {
+  let response=await fetchJSON(endpoint,{method:"POST",
+    headers:{"Content-Type":"application/json","Prefer":"respond-async"},body:JSON.stringify(payload)});
+  const started=Date.now();
+  // Poll quickly at first (cached/fast results show almost immediately), backing off to 1 s.
+  let delay=150;
+  while(response.status===202){
+    const identifier=response.data.job_id;
+    if(typeof identifier!=="string"||!/^[a-f0-9]{32}$/.test(identifier))throw Error("Server returned an invalid background query ID.");
+    // Right after a server start, the first requests wait for the libraries to load (~30-60 s).
+    const warming=response.data.warming_up?`; server still starting up (${response.data.warm_up_stage})`:"";
+    onProgress(`${response.data.status}; ${Math.round((Date.now()-started)/1000)} s${warming}`);
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    if(!isCurrent()){
+      // Superseded (e.g. a new line was drawn): stop polling and tell the server to drop the
+      // job, so it frees its worker instead of finishing work nobody will look at.
+      fetch(`/api/jobs/${identifier}`,{method:"DELETE"}).catch(()=>{});
+      throw new DOMException("Selection changed","AbortError");
+    }
+    delay=Math.min(1000,delay*1.5);
+    response=await fetchJSON(`/api/jobs/${identifier}`);
+  }
+  if(!isCurrent())throw new DOMException("Selection changed","AbortError");
+  return response.data;
+}
+function syncControls() {
+  if(!sectionData())renderSectionPlaceholder();
+  // Load buttons are always available (not gated on a shared "busy" flag) so you can jump
+  // ahead of the background auto-load queue or trigger another resource while one is in
+  // flight; each load function de-duplicates against any already-running fetch for the same
+  // resource, so repeated clicks are safe. Cache-refresh actions remain serialized via "busy"
+  // since they discard in-memory state that a concurrent load could otherwise still be using.
+  $("analyze").disabled=coordinates.length<2;
+  $("load-heads").disabled=coordinates.length<2;
+  $("load-salinity").disabled=coordinates.length<2;
+  $("load-lhm").disabled=coordinates.length<2;
+  $("load-bores").disabled=false;
+  $("refresh-head-cache").disabled=busy;
+  $("refresh-geology-cache").disabled=busy;
+  $("refresh-lhm-cache").disabled=busy;
+  $("load-nomenclator").disabled=busy;
+}
+function setBusy(value) {
+  busy=value;
+  for (const id of ["undo","clear","example","top","bottom","bore-buffer"]) $(id).disabled=value;
+  syncControls();
+}
+function clearBores() {
+  boreholeAutoFailedIds.clear();
+  if(boreReport)boreReport.boreholes=[];
+  $("bore-results").hidden=true;
+  if(boreReport)renderBores();
+  else {
+    if(boreMarkers)boreMarkers.clearLayers();
+    $("fit-bores").disabled=true;
+    $("map-bore-status").textContent="BRO borehole locations are loading for the visible map extent.";
+  }
+  renderCombined();
+}
+// A line is "finished" by a double-click (or the Example button). Until then every click adds a
+// vertex, even while the section for the current vertices is already loading or loaded; once
+// finished, the next click starts a new line. (Previously "a section is loaded" decided this, so
+// a fast cached load between two clicks reset a line that was still being drawn.)
+let lineFinished=false;
+function lineInfoText() {
+  if(!coordinates.length)return "No line selected: click the map to start one";
+  let length=0;
+  for(let i=1;i<coordinates.length;i++) length+=map.distance(coordinates[i-1],coordinates[i]);
+  const hint=coordinates.length<2?"click to add the next point"
+    :lineFinished?"finished: use Clear line to draw a new one":"click to add points, double-click to finish";
+  return `${coordinates.length} vertices / ~${(length/1000).toFixed(2)} km \u00b7 ${hint}`;
+}
+function finishLine() {
+  if(coordinates.length<2)return;
+  lineFinished=true;$("line-info").textContent=lineInfoText();
+}
+function updateLine() {
+  resetSectionView(false);
+  drawn.setLatLngs(coordinates); markers.clearLayers();
+  coordinates.forEach((point,index) => {
+    L.circleMarker(point,{radius:5,color:"#075f70",fillOpacity:1}).addTo(markers);
+    if(index===0 || index===coordinates.length-1)
+      L.marker(point,{interactive:false,icon:L.divIcon({className:"",html:`<b style="background:white;padding:2px 6px;border:1px solid #075f70">${index===0?"A":"B"}</b>`})}).addTo(markers);
+  });
+  $("line-info").textContent=lineInfoText();
+  syncControls();
+  $("results").hidden=true; report=null; geologyFailed=false; autoLoadGeneration++;
+  clearSalinity();
+  clearLhm();
+  clearHeads();
+  if(boreReport){
+    boreReport.line_valid=false;
+    for(const location of boreReport.locations){location.distance_m=null;location.offset_m=null;}
+  }
+  clearBores();
+  queueLocations();
+  queueAutoLoad();
+  setStatus("Line changed. Load geology to analyse this transect.");
+}
+$("undo").onclick=()=>{coordinates.pop();lineFinished=false;updateLine();};
+$("clear").onclick=()=>{coordinates=[];lineFinished=false;updateLine();};
+$("fit-bores").onclick=()=>{
+  const locations=boreReport?.locations||boreReport?.boreholes||[];
+  if(!locations.length)return;
+  const bounds=L.latLngBounds(locations.map(record=>[record.latitude,record.longitude]));
+  if(coordinates.length>1)bounds.extend(drawn.getBounds());
+  map.fitBounds(bounds.pad(.2),{maxZoom:16});
+};
+$("example").onclick=()=>{
+  const c=map.getCenter();
+  coordinates=[[c.lat,c.lng-.012],[c.lat,c.lng+.012]];lineFinished=true;
+  updateLine();map.fitBounds(drawn.getBounds().pad(.5));
+};
+for (const id of ["top","bottom"]) $(id).onchange=()=>{
+  resetSectionView(false);
+  clearSalinity();
+  clearLhm();
+  if(headReport){headReport.top=Number($("top").value);headReport.bottom=Number($("bottom").value);}
+  $("results").hidden=true;report=null;geologyFailed=false;autoLoadGeneration++;clearBores();
+  queueAutoLoad();
+  setStatus("Elevation window changed. Reload the section or borelogs.");
+};
+$("bore-buffer").onchange=()=>{autoLoadGeneration++;clearSalinity();clearLhm();clearHeads();clearBores();queueLocations();queueAutoLoad();setStatus("Observation buffer changed. Reload heads and salinity for the new corridor.");};
+function table(target, headings, rows) {
+  const parent=$(target);parent.replaceChildren();
+  const table=document.createElement("table"),head=document.createElement("tr");
+  headings.forEach(h=>head.append(text("th",h)));table.append(head);
+  rows.forEach(row=>{const tr=document.createElement("tr");row.forEach(v=>tr.append(text("td",v)));table.append(tr);});
+  parent.append(table);
+}
+function source(target,data) {
+  const parent=$(target);parent.replaceChildren();
+  if(data.status!=="ok") {parent.append(text("p",data.error,"error"));return;}
+  const details=document.createElement("details");details.append(text("summary","Source, model resolution and limitations"));
+  details.append(text("p",`${data.model} | ${data.source}`));
+  if(data.retrieved_at)details.append(text("p",`${data.from_cache?"Reused from disk cache":"Read from source"} | original retrieval ${data.retrieved_at}. Kept until the borehole/geology cache is refreshed.`,"muted"));
+  details.append(text("p",`Resolution: ${data.resolution.join(" x ")} m. Requested variables: ${data.variables.join(", ")}.`));
+  details.append(text("p",`Available variables: ${data.available_variables.join(", ")}.`));
+  data.warnings.forEach(w=>details.append(text("p",w,"warning")));parent.append(details);
+}
+const NS="http://www.w3.org/2000/svg";
+function svgElement(tag,attrs={},label) {
+  const node=document.createElementNS(NS,tag);
+  Object.entries(attrs).forEach(([k,v])=>node.setAttribute(k,String(v)));
+  if(label!==undefined) node.textContent=label;
+  return node;
+}
+function chartFrame(target,title,section=report) {
+  const parent=$(target);parent.replaceChildren();
+  const svg=svgElement("svg",{viewBox:"0 0 1120 420",class:"chart",role:"img","aria-label":title});
+  svg.append(svgElement("rect",{x:70,y:20,width:1030,height:340,fill:"#f2f6f8"}));
+  const view=sectionView||{left:0,right:section.length_m,top:section.top,bottom:section.bottom};
+  const px=d=>70+(d-view.left)/(view.right-view.left)*1030;
+  const py=z=>20+(view.top-z)/(view.top-view.bottom)*340;
+  for(let i=0;i<=5;i++){
+    const z=view.bottom+(view.top-view.bottom)*i/5,y=py(z);
+    svg.append(svgElement("line",{x1:70,x2:1100,y1:y,y2:y,stroke:"#dce5e8"}));
+    svg.append(svgElement("text",{x:62,y:y+4,"text-anchor":"end","font-size":12},z.toFixed(0)));
+    const d=view.left+(view.right-view.left)*i/5;
+    svg.append(svgElement("text",{x:px(d),y:382,"text-anchor":"middle","font-size":12},`${(d/1000).toFixed(2)}`));
+  }
+  svg.append(svgElement("text",{x:585,y:410,"text-anchor":"middle","font-size":13},"Distance from A (km)"));
+  svg.append(svgElement("text",{transform:"translate(16 190) rotate(-90)","text-anchor":"middle","font-size":13},"Elevation (m NAP)"));
+  parent.append(svg);
+  return {svg,px,py,parent,view};
+}
+function hideSectionPointer() {
+  if(sectionPointer&&map)map.removeLayer(sectionPointer);
+  if(miniPointer&&miniMap)miniMap.removeLayer(miniPointer);
+  $("section-tooltip").hidden=true;
+  $("section-cursor").textContent="Move over the section to inspect a position.";
+  $("locator-status").textContent="Move over the section: red crosshair = last inspected position along the line.";
+}
+function createSectionPointer(location) {
+  return L.marker(location,{interactive:false,keyboard:false,zIndexOffset:1000,
+    icon:L.divIcon({className:"profile-crosshair",iconSize:[20,20],iconAnchor:[10,10]})});
+}
+function resetSectionView(redraw=true) {
+  sectionView=null;hideSectionPointer();
+  if(redraw)renderCombined();
+}
+function constrainView(view,section) {
+  const width=Math.min(section.length_m,Math.max(10,view.right-view.left));
+  const height=Math.min(section.top-section.bottom,Math.max(.5,view.top-view.bottom));
+  const left=Math.max(0,Math.min(section.length_m-width,view.left));
+  const bottom=Math.max(section.bottom,Math.min(section.top-height,view.bottom));
+  return {left,right:left+width,bottom,top:bottom+height};
+}
+function zoomSection(factor,fx=.5,fy=.5) {
+  const section=sectionData();if(!section)return;
+  const v=sectionView||{left:0,right:section.length_m,top:section.top,bottom:section.bottom};
+  const width=(v.right-v.left)*factor,height=(v.top-v.bottom)*factor;
+  const anchor=v.left+fx*(v.right-v.left),elevation=v.top-fy*(v.top-v.bottom);
+  sectionView=constrainView({left:anchor-fx*width,right:anchor+(1-fx)*width,top:elevation+fy*height,bottom:elevation-(1-fy)*height},section);
+  hideSectionPointer();renderCombined();
+}
+$("section-in").onclick=()=>zoomSection(.5);
+$("section-out").onclick=()=>zoomSection(2);
+$("section-reset").onclick=()=>resetSectionView();
+// Wheel events arrive much faster than a section can be redrawn; they are combined into one
+// zoom (multiplied factors, latest pointer anchor) per animation frame.
+let pendingWheelZoom=null;
+function queueWheelZoom(factor,fx,fy) {
+  const first=!pendingWheelZoom;
+  pendingWheelZoom={factor:(pendingWheelZoom?.factor??1)*factor,fx,fy};
+  if(first)requestAnimationFrame(()=>{
+    const zoom=pendingWheelZoom;pendingWheelZoom=null;
+    if(zoom)zoomSection(zoom.factor,zoom.fx,zoom.fy);
+  });
+}
+function showCellTooltip(text,event) {
+  const tip=$("section-tooltip");
+  if(!text){tip.hidden=true;return;}
+  tip.textContent=text;tip.hidden=false;
+  // Keep the tooltip on screen: flip to the left of the pointer near the right edge.
+  const flip=event.clientX>(globalThis.innerWidth||Infinity)-500;
+  tip.style.left=flip?"":`${event.clientX+14}px`;
+  tip.style.right=flip?`${(globalThis.innerWidth||0)-event.clientX+14}px`:"";
+  tip.style.top=`${event.clientY+14}px`;
+}
+function wireSectionPointer(svg,view,section,cellTooltip=null) {
+  svg.style.touchAction="none";svg.style.cursor="crosshair";
+  const point=event=>{
+    const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    return {x:p.x,y:p.y,fx:(p.x-70)/1030,fy:(p.y-20)/340};
+  };
+  const guide=svgElement("line",{y1:20,y2:360,stroke:"#bf164f","stroke-width":1,"pointer-events":"none",visibility:"hidden"});
+  svg.append(guide);
+  let drag=null;
+  svg.addEventListener("wheel",event=>{
+    const p=point(event);if(p.fx<0||p.fx>1||p.fy<0||p.fy>1)return;
+    event.preventDefault();queueWheelZoom(event.deltaY<0?.8:1.25,p.fx,p.fy);
+  },{passive:false});
+  svg.addEventListener("pointerdown",event=>{
+    if((event.button!==0&&event.button!==2)||drag)return;
+    const p=point(event);if(p.fx<0||p.fx>1||p.fy<0||p.fy>1)return;
+    event.preventDefault();
+    drag={...p,pointerId:event.pointerId};svg.setPointerCapture(event.pointerId);
+    svg.style.cursor="grabbing";
+  });
+  svg.addEventListener("contextmenu",event=>event.preventDefault());
+  svg.addEventListener("pointermove",event=>{
+    const p=point(event);
+    // The Holocene cover-resistance strip sits just above the plot (y 0-20): hovering it moves
+    // the guide line and map crosshairs too, with no elevation.
+    const inStrip=p.fx>=0&&p.fx<=1&&p.y>=0&&p.y<20;
+    if(!inStrip&&(p.fx<0||p.fx>1||p.fy<0||p.fy>1)){guide.setAttribute("visibility","hidden");showCellTooltip("",event);return;}
+    const distance=view.left+p.fx*(view.right-view.left),elevation=inStrip?null:view.top-p.fy*(view.top-view.bottom);
+    // Painted model cells have no DOM of their own; boreholes/heads/the resistance strip keep
+    // their own SVG titles, so the cell tooltip is suppressed over them and while dragging.
+    const overOwnTitle=inStrip||event.target?.closest?.('[data-source="boreholes"],[data-source="heads"],[data-source="cover-resistance-profile"]');
+    showCellTooltip(cellTooltip&&!drag&&!overOwnTitle?cellTooltip(distance,elevation):"",event);
+    guide.setAttribute("x1",p.x);guide.setAttribute("x2",p.x);guide.setAttribute("visibility","visible");
+    const position=`${(distance/1000).toFixed(3)} km from A${elevation===null?"":` | ${elevation.toFixed(2)} m NAP`}`;
+    $("section-cursor").textContent=position;
+    const location=traceLocation(section.map_trace,distance);
+    if(location){
+      if(!sectionPointer)sectionPointer=createSectionPointer(location);
+      sectionPointer.setLatLng(location);if(!map.hasLayer(sectionPointer))sectionPointer.addTo(map);
+      if(miniMap){
+        if(!miniPointer)miniPointer=createSectionPointer(location);
+        miniPointer.setLatLng(location);if(!miniMap.hasLayer(miniPointer))miniPointer.addTo(miniMap);
+        if(!inBounds(miniMap.getBounds(),location))withMiniSync(()=>miniMap.panTo(location,{animate:false}));
+      }
+      $("locator-status").textContent=position;
+    }else{
+      $("locator-status").textContent="Reload this section to obtain its map-location trace.";
+    }
+  });
+  svg.addEventListener("pointerup",event=>{
+    if(!drag||event.pointerId!==drag.pointerId)return;
+    const p=point(event),dx=p.fx-drag.fx,dy=p.fy-drag.fy;
+    drag=null;svg.releasePointerCapture(event.pointerId);svg.style.cursor="crosshair";
+    if(Math.hypot(dx*1030,dy*340)<4)return;
+    const x=dx*(view.right-view.left),z=dy*(view.top-view.bottom);
+    sectionView=constrainView({left:view.left-x,right:view.right-x,top:view.top+z,bottom:view.bottom+z},section);
+    hideSectionPointer();renderCombined();
+  });
+  svg.addEventListener("pointercancel",()=>{drag=null;svg.style.cursor="crosshair";hideSectionPointer();});
+  svg.addEventListener("lostpointercapture",()=>{drag=null;svg.style.cursor="crosshair";});
+  svg.addEventListener("pointerleave",()=>{guide.setAttribute("visibility","hidden");$("section-tooltip").hidden=true;});
+}
+// [lat, lon] at a distance along the section's map trace, or null without a trace.
+function traceLocation(trace,distance) {
+  if(!(trace?.length>1))return null;
+  let index=1;while(index<trace.length-1&&trace[index].distance_m<distance)index++;
+  const a=trace[index-1],b=trace[index],span=b.distance_m-a.distance_m;
+  const t=span>0?(distance-a.distance_m)/span:0;
+  return [a.latitude+t*(b.latitude-a.latitude),a.longitude+t*(b.longitude-a.longitude)];
+}
+function inBounds(bounds,[lat,lon]) {
+  return lat>=bounds.getSouth()&&lat<=bounds.getNorth()&&lon>=bounds.getWest()&&lon<=bounds.getEast();
+}
+function withMiniSync(action) {
+  miniSyncing=true;
+  try{action();}finally{miniSyncing=false;}
+}
+function miniKey(view) {
+  return `${$("section-map").dataset.sectionKey}|${view?`${view.left.toFixed(1)}:${view.right.toFixed(1)}`:"all"}`;
+}
+// The user zoomed or panned the profile map: show the part of the line inside the map in the
+// section (horizontal extent only; the elevation window is kept).
+function onMiniMapMoved() {
+  if(miniSyncing)return;
+  const section=sectionData(),trace=section?.map_trace;
+  if(!(trace?.length>1))return;
+  const bounds=miniMap.getBounds(),length=section.length_m,steps=400;
+  let low=Infinity,high=-Infinity;
+  for(let i=0;i<=steps;i++){
+    const distance=length*i/steps;
+    if(inBounds(bounds,traceLocation(trace,distance))){low=Math.min(low,distance);high=Math.max(high,distance);}
+  }
+  if(!Number.isFinite(low))return; // the line is entirely off the map: leave the section as is
+  low=Math.max(0,low-length/steps);high=Math.min(length,high+length/steps);
+  const current=sectionView||{left:0,right:length,top:section.top,bottom:section.bottom};
+  const whole=low<=0&&high>=length&&current.top===section.top&&current.bottom===section.bottom;
+  const next=whole?null:constrainView({...current,left:low,right:high},section);
+  if(!next&&!sectionView)return;
+  if(next&&sectionView&&Math.abs(next.left-sectionView.left)<1&&Math.abs(next.right-sectionView.right)<1
+    &&next.top===sectionView.top&&next.bottom===sectionView.bottom)return;
+  sectionView=next;
+  // The map already shows what the user chose; do not refit it to the new section extent.
+  miniViewKey=miniKey(sectionView);
+  hideSectionPointer();renderCombined();
+}
+function syncMiniBasemap() {
+  if(!miniMap)return;
+  if(miniBasemap)miniMap.removeLayer(miniBasemap);
+  miniBasemap=basemapLayer(currentBasemap)
+    .on("tileerror",()=>{$("locator-status").textContent="Basemap unavailable; the profile line and cursor still show."}).addTo(miniMap);
+  miniBasemap.bringToBack?.();
+}
+function renderLocator(section) {
+  if(!miniMap){
+    miniMap=L.map("section-map",{scrollWheelZoom:true,dragging:true}).setView(map.getCenter(),map.getZoom());
+    miniMap.on("moveend",onMiniMapMoved);
+    syncMiniBasemap();
+    miniLine=L.polyline([],{color:"#087c89",weight:3,interactive:false}).addTo(miniMap);
+    miniLocations=L.layerGroup().addTo(miniMap);
+  }
+  const trace=section.map_trace||[];
+  const line=trace.length?trace.map(p=>[p.latitude,p.longitude]):section.coordinates_wgs84.map(([lon,lat])=>[lat,lon]);
+  const changed=$("section-map").dataset.sectionKey!==JSON.stringify(line);
+  miniLine.setLatLngs(line);$("section-map").dataset.sectionKey=JSON.stringify(line);
+  miniLocations.clearLayers();
+  for(const record of (boreReport?.locations||boreReport?.boreholes||[]).filter(point=>
+    point.offset_m!==null&&point.offset_m<=boreReport.buffer_m))
+    L.circleMarker([record.latitude,record.longitude],{radius:3,color:boreholeColours[record.object_type],weight:1,fillOpacity:.8,interactive:false}).addTo(miniLocations);
+  for(const record of headReport?.filters||[])
+    L.circleMarker([record.latitude,record.longitude],{radius:4,color:"#1261a0",weight:1,fillOpacity:1,interactive:false}).addTo(miniLocations);
+  // Fit the map to the part of the line shown in the section whenever the line or the
+  // section's horizontal extent changes (zoom/pan in the section is mirrored here).
+  if(changed)miniViewKey="";
+  const key=miniKey(sectionView);
+  requestAnimationFrame(()=>withMiniSync(()=>{
+    miniMap.invalidateSize();
+    if(line.length<2||key===miniViewKey)return;
+    miniViewKey=key;
+    const visible=sectionView&&trace.length>1?[
+      traceLocation(trace,sectionView.left),
+      ...trace.filter(p=>p.distance_m>sectionView.left&&p.distance_m<sectionView.right).map(p=>[p.latitude,p.longitude]),
+      traceLocation(trace,sectionView.right),
+    ]:null;
+    miniMap.fitBounds(visible?L.latLngBounds(visible).pad(.15):miniLine.getBounds().pad(.15),{animate:false,maxZoom:visible?18:16});
+  }));
+}
+function hydraulicNumber(value) {
+  return value.toLocaleString("en-GB",{maximumSignificantDigits:3});
+}
+function hydraulicText(estimate,missing="Unavailable") {
+  if(!estimate||!Number.isFinite(estimate.median))return missing;
+  const value=`${hydraulicNumber(estimate.median)} ${estimate.units}`;
+  if(estimate.min===estimate.max)return `${value} (n=${estimate.count})`;
+  return `${value} (range ${hydraulicNumber(estimate.min)}-${hydraulicNumber(estimate.max)}; n=${estimate.count})`;
+}
+function renderCoverHydraulics(data) {
+  const node=$("cover-hydraulics");node.replaceChildren();
+  if(!data){node.append(text("p","GeoTOP resistance is unavailable; reload the section.","warning"));return;}
+  if(data.status==="error"){node.append(text("p",data.error,"error"));return;}
+  node.append(text("p",`c = sum(dz / kv), selected Holocene voxels: ${hydraulicText(data.resistance)}.`));
+  node.append(text("p",`Contribution of matched voxels only (not a total when incomplete): ${hydraulicText(data.matched_contribution)}.`,"muted"));
+  const details=document.createElement("details");details.append(text("summary","Conductivity lookup sources, coverage and conditions"));
+  details.append(text("p",data.sources.join(" | ")));
+  data.warnings.forEach(w=>details.append(text("p",w,"warning")));
+  const list=document.createElement("ul");
+  data.lookup.forEach(row=>list.append(text("li",`${row.unit} / lithology ${row.lithology_code}: ${row.kv_m_per_day===null?"unresolved":row.kv_m_per_day+" m/day"} | ${row.source||row.warning}${row.depth_condition?` | ${row.depth_condition}`:""}`)));
+  details.append(list);node.append(details);
+}
+function cellEdges(i) {
+  const d=report.distance;
+  return [i===0?0:(d[i-1]+d[i])/2,i===d.length-1?report.length_m:(d[i]+d[i+1])/2];
+}
+const regisOverlayShades=[
+  ["aquitard","REGIS aquitard (shaded)","rgba(71,85,105,.28)"],
+  ["unclassified","REGIS complex/unclassified (shaded)","rgba(161,98,7,.22)"],
+];
+function renderRegisOverlay(svg,px,py,section) {
+  // Independent of the colour-by mode (chloride/LHM variable): a light shade of REGIS
+  // aquitard and complex/unclassified layers over the underlying section, so hydrogeological
+  // context remains visible without obscuring the salinity/LHM values or observations.
+  const regis=report?.regis;
+  if(regis?.status!=="ok")return [];
+  const present=new Set();
+  for(const [type,,shade] of regisOverlayShades){
+    const overlay=svgElement("g",{"data-source":`regis-${type}-overlay`,"clip-path":"url(#section-clip)","pointer-events":"none"});
+    let any=false;
+    regis.layers.filter(layer=>layer.hydrogeological_type===type).forEach(layer=>{
+      layer.top.forEach((top,i)=>{
+        const bottom=layer.bottom[i];if(top===null||bottom===null)return;
+        const upper=Math.min(section.top,top),lower=Math.max(section.bottom,bottom);
+        if(upper<=lower)return;
+        const [left,right]=cellEdges(i);
+        overlay.append(svgElement("rect",{x:px(left),y:py(upper),width:px(right)-px(left),height:py(lower)-py(upper),fill:shade}));
+        any=true;
+      });
+    });
+    if(any){svg.append(overlay);present.add(type);}
+  }
+  return regisOverlayShades.filter(([type])=>present.has(type)).map(([,label,shade])=>[label,shade]);
+}
+function legend(parent,entries) {
+  const node=document.createElement("div");node.className="legend";
+  entries.forEach(([label,colour])=>{
+    const item=document.createElement("span"),swatch=document.createElement("i");
+    swatch.className="swatch";swatch.style.backgroundColor=colour;item.append(swatch,document.createTextNode(label));node.append(item);
+  });parent.append(node);
+}
+function renderGeotop() {
+  const data=report.geotop;$("geotop-table").replaceChildren();
+  source("geotop-source",data);if(data.status!=="ok") return;
+  table("geotop-table",["GeoTOP unit","Sampled thickness where present","Positions","Lithology (classified voxels)"],
+    data.rows.map(r=>[`${r.code} / ${r.name}`,r.thickness,`${r.coverage}%`,r.composition]));
+}
+function renderRegis() {
+  const data=report.regis;$("regis-table").replaceChildren();
+  source("regis-source",data);if(data.status!=="ok")return;
+  for(const [name,coverage] of Object.entries(data.hydraulic_coverage||{})){
+    $("regis-source").append(text("p",coverage.present
+      ? `${name} loaded (${coverage.units}): ${coverage.valid_count} of ${coverage.sample_count} visible layer-position samples have valid values.`
+      : `${name} is absent from this source.`,coverage.valid_count?"muted":"warning"));
+  }
+  table("regis-table",["REGIS layer","Formation","Hydrogeological type","Sampled thickness where present","Positions","Source properties (median)","Calculated T = kh*b (full layer)","Calculated c = b/kv (full layer)"],
+    data.layers.map(l=>[l.code,l.name,l.hydrogeological_type,l.thickness,`${l.coverage}%`,
+      Object.entries(l.properties).map(([k,v])=>`${k}: ${hydraulicNumber(v.median)} ${v.units}`).join("; "),
+      hydraulicText(l.estimates?.transmissivity?.full_layer,""),
+      hydraulicText(l.estimates?.resistance?.full_layer,"")]));
+  data.layers.forEach(layer=>(layer.estimates?.warnings||[]).forEach(w=>$("regis-source").append(text("p",`${layer.code}: ${w}`,"warning"))));
+}
+function sectionData() {
+  if(report)return report;
+  if(salinityReport)return salinityReport;
+  if(lhmReport)return lhmReport;
+  if(headReport)return headReport;
+  if(!boreReport?.line_valid)return null;
+  const points=boreReport.coordinates_rd;
+  let length=0;for(let i=1;i<points.length;i++)length+=Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1]);
+  return {...boreReport,length_m:length,top:Number($("top").value),bottom:Number($("bottom").value)};
+}
+// Tooltip text for REGIS/GeoTOP cells, built on demand for the hovered cell only (the cells
+// themselves are painted on a canvas, see renderCombined).
+function regisHydraulicParts(layer,i) {
+  const estimates=layer.estimates||{};
+  const parts=[];
+  const tSample=estimates.transmissivity?.selected_window?.samples?.[i];
+  if(Number.isFinite(tSample))parts.push(`T (kh*thickness, window) = ${hydraulicNumber(tSample)} ${estimates.transmissivity.selected_window.units}`);
+  const cSample=estimates.resistance?.selected_window?.samples?.[i];
+  if(Number.isFinite(cSample))parts.push(`c (thickness/kv, window) = ${hydraulicNumber(cSample)} ${estimates.resistance.selected_window.units}`);
+  return parts;
+}
+function regisHydraulicText(layer,i) {
+  const parts=regisHydraulicParts(layer,i);
+  return parts.length?parts.join(" | "):"Transmissivity/resistance not calculated at this position";
+}
+function regisLayersAt(i,elevation) {
+  const regis=report?.regis;
+  if(regis?.status!=="ok")return [];
+  return regis.layers.filter(layer=>{
+    const top=layer.top[i],bottom=layer.bottom[i];
+    return top!==null&&bottom!==null&&elevation<=top&&elevation>=bottom;
+  });
+}
+function regisCellText(layer,i) {
+  return `REGIS ${layer.code}: ${layer.name} | ${layer.hydrogeological_type} | ${layer.bottom[i].toFixed(1)} to ${layer.top[i].toFixed(1)} m NAP | ${regisHydraulicText(layer,i)}`;
+}
+function geotopCellText(i,j,mode) {
+  const section=sectionData(),geotop=report.geotop,labels=geotop[`${mode}_labels`],dz=geotop.resolution[2];
+  const value=geotop[mode][i][j],z=geotop.z[j];
+  const upper=Math.min(section.top,z+dz/2),lower=Math.max(section.bottom,z-dz/2);
+  const stratigraphy=geotop.stratigraphy?.[i]?.[j];
+  const unit=Number.isFinite(stratigraphy)
+    ?`stratigraphic unit ${stratigraphy}: ${geotop.stratigraphy_labels?.[stratigraphy]||"untranslated"}`
+    :"stratigraphic unit unavailable";
+  // Only cross-reference REGIS units where a transmissivity/resistance could actually
+  // be calculated; unclassified complex units (e.g. "mv", "hlc") are excluded here.
+  const regisMatches=regisLayersAt(i,z).map(layer=>({layer,parts:regisHydraulicParts(layer,i)})).filter(m=>m.parts.length);
+  const regisInfo=regisMatches.length
+    ?regisMatches.map(m=>`REGIS ${m.layer.code} (${m.layer.name}, ${m.layer.hydrogeological_type}): ${m.parts.join(" | ")}`).join(" || ")
+    :"No REGIS transmissivity/resistance resolved at this position/elevation.";
+  const coverSamples=geotop.cover_resistance?.resistance?.samples,coverValue=coverSamples?.[i];
+  const coverInfo=coverSamples
+    ?`\nHolocene cover resistance (this position) = ${Number.isFinite(coverValue)?hydraulicNumber(coverValue)+" d":"unavailable (incomplete Holocene kv coverage)"}`
+    :"";
+  return `GeoTOP ${value}: ${labels[value]||"untranslated"}${mode==="lithology"?` | ${unit}`:""} | ${lower.toFixed(1)} to ${upper.toFixed(1)} m NAP | ${(report.distance[i]/1000).toFixed(2)} km\n${regisInfo}${coverInfo}`;
+}
+function sectionIndexAt(distance) {
+  // The sample whose cell (see cellEdges) contains this distance.
+  let low=0,high=report.distance.length-1;
+  while(low<high){const mid=(low+high)>>1;if(cellEdges(mid)[1]<distance)low=mid+1;else high=mid;}
+  return low;
+}
+function modelCellTooltip(distance,elevation,mode) {
+  // The topmost painted cell at this position: a GeoTOP voxel, else the last-drawn REGIS layer.
+  const section=sectionData();
+  if(!report?.distance?.length||distance<0||distance>report.length_m||elevation>section.top||elevation<section.bottom)return "";
+  const i=sectionIndexAt(distance),geotop=report.geotop;
+  if(geotop?.status==="ok"){
+    const dz=geotop.resolution[2],column=geotop[mode]?.[i]||[];
+    for(let j=0;j<column.length;j++)
+      if(column[j]!==null&&Math.abs(geotop.z[j]-elevation)<=dz/2)return geotopCellText(i,j,mode);
+  }
+  const layers=report.regis?.status==="ok"?report.regis.layers:[];
+  for(let k=layers.length-1;k>=0;k--){
+    const top=layers[k].top[i],bottom=layers[k].bottom[i];
+    if(top!==null&&bottom!==null&&elevation<=top&&elevation>=bottom)return regisCellText(layers[k],i);
+  }
+  return "";
+}
+// The cross-section card is always shown: until a line has section data, an empty frame of the
+// same size holds its place (so the page does not jump when geology arrives) and says why.
+function renderSectionPlaceholder() {
+  const parent=$("combined-chart"),loading=coordinates.length>=2;
+  const message=!loading?"Draw a line on the map to show the cross-section here."
+    :geologyFailed&&salinityFailed&&lhmFailed?"The cross-section could not be loaded; see the status messages."
+    :"Loading the cross-section...";
+  const svg=svgElement("svg",{viewBox:"0 0 1120 420",class:"chart",role:"img","aria-label":message,"data-source":"section-placeholder"});
+  svg.append(svgElement("rect",{x:70,y:20,width:1030,height:340,fill:"#f2f6f8",stroke:"#dce5e8","stroke-dasharray":loading?"":"6 4"}));
+  svg.append(svgElement("text",{x:585,y:195,"text-anchor":"middle","font-size":16,fill:"#475569"},message));
+  svg.append(svgElement("text",{x:585,y:410,"text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Distance from A (km)"));
+  svg.append(svgElement("text",{transform:"translate(16 190) rotate(-90)","text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Elevation (m NAP)"));
+  parent.replaceChildren(svg);
+}
+function renderCombined() {
+  const section=sectionData();
+  $("salinity-controls").hidden=$("mode").value!=="salinity";
+  $("lhm-controls").hidden=$("mode").value!=="lhm";
+  if(!section){renderSectionPlaceholder();hideSectionPointer();return;}
+  const mode=$("mode").value,{svg,px,py,parent,view}=chartFrame("combined-chart",
+    mode==="salinity"?"Groundwater chloride section with percentile uncertainty and observations":
+    mode==="lhm"?"LHM fresh-salt model section with heads, chloride and streamlines":
+    "Hydrogeological section with groundwater screens and median heads",section);
+  const defs=svgElement("defs"),clip=svgElement("clipPath",{id:"section-clip"});
+  clip.append(svgElement("rect",{x:70,y:20,width:1030,height:340}));defs.append(clip);svg.append(defs);
+  if(mode==="salinity"){
+    renderSalinitySection({svg,px,py,parent,view},section);
+    wireSectionPointer(svg,view,section);renderLocator(section);return;
+  }
+  if(mode==="lhm"){
+    renderLhmSection({svg,px,py,parent,view},section);
+    wireSectionPointer(svg,view,section);renderLocator(section);return;
+  }
+  const entries=new Map(),layers={};
+  // REGIS and GeoTOP cells (tens of thousands) are painted onto one canvas image; boreholes and
+  // heads stay interactive SVG on top. Cell tooltips are built only for the hovered cell.
+  const cellImage=svgElement("image",{x:70,y:20,width:1030,height:340,preserveAspectRatio:"none","data-source":"model-cells"});
+  svg.append(cellImage);
+  for(const name of ["boreholes","heads"]){
+    layers[name]=svgElement("g",{"data-source":name,"clip-path":"url(#section-clip)"});
+    svg.append(layers[name]);
+  }
+  const regis=report?.regis,geotop=report?.geotop;
+  const canvas=document.createElement("canvas"),ctx=canvas.getContext?.("2d");
+  // Match the canvas to the displayed size (the SVG scales to its container) for crisp cells.
+  const scale=Math.min(3,Math.max(1,(parent.clientWidth||1120)/1120)*(globalThis.devicePixelRatio||1));
+  if(ctx){
+    canvas.width=Math.ceil(1030*scale);canvas.height=Math.ceil(340*scale);
+    ctx.setTransform(scale,0,0,scale,-70*scale,-20*scale);
+  }
+  const seam=1/scale;  // one device pixel of overlap hides anti-aliasing seams between cells
+  const fillCell=(left,right,upper,lower,colour)=>{
+    const x0=px(left),x1=px(right);
+    if(!ctx||x1<70||x0>1100)return;
+    ctx.fillStyle=colour;ctx.fillRect(x0,py(upper),x1-x0+seam,py(lower)-py(upper)+seam);
+  };
+  if(regis?.status==="ok")regis.layers.forEach(layer=>{
+    const type=layer.hydrogeological_type;
+    const colour=mode==="stratigraphy"?unitColour(layer.code):type==="aquifer"?lithColours[6]:type==="aquitard"?lithColours[2]:"#b9c3c8";
+    const label=mode==="stratigraphy"?`REGIS ${layer.code}`:type==="aquifer"?"REGIS aquifer (sand)":type==="aquitard"?"REGIS aquitard (clay)":"REGIS complex / unclassified";
+    layer.top.forEach((top,i)=>{
+      const bottom=layer.bottom[i];if(top===null||bottom===null)return;
+      const upper=Math.min(section.top,top),lower=Math.max(section.bottom,bottom);
+      if(upper<=lower)return;
+      const [left,right]=cellEdges(i);
+      fillCell(left,right,upper,lower,colour);entries.set(label,colour);
+    });
+  });
+  if(geotop?.status==="ok"){
+    const labels=geotop[`${mode}_labels`],dz=geotop.resolution[2];
+    geotop[mode].forEach((column,i)=>{
+      const [left,right]=cellEdges(i);
+      column.forEach((value,j)=>{
+        if(value===null)return;
+        const z=geotop.z[j],upper=Math.min(section.top,z+dz/2),lower=Math.max(section.bottom,z-dz/2);
+        if(upper<=lower)return;
+        const colour=mode==="lithology"?(lithColours[value]||"#b9c3c8"):unitColour(value);
+        fillCell(left,right,upper,lower,colour);entries.set(`GeoTOP ${labels[value]||value}`,colour);
+      });
+    });
+  }
+  if(ctx)cellImage.setAttribute("href",canvas.toDataURL());
+  const resistanceSamples=geotop?.cover_resistance?.resistance?.samples;
+  if(resistanceSamples){
+    const finite=resistanceSamples.filter(Number.isFinite),max=finite.length?Math.max(...finite):0;
+    const strip=svgElement("g",{"data-source":"cover-resistance-profile"});
+    report.distance.forEach((d,i)=>{
+      const value=resistanceSamples[i],[left,right]=cellEdges(i);
+      const colour=Number.isFinite(value)&&max>0?`rgba(31,78,121,${(0.15+0.75*value/max).toFixed(2)})`:"#e2e8ee";
+      const rect=svgElement("rect",{x:px(left),y:6,width:Math.max(px(right)-px(left),0),height:12,fill:colour});
+      rect.append(svgElement("title",{},`Holocene cover resistance at ${(d/1000).toFixed(2)} km: ${Number.isFinite(value)?`${hydraulicNumber(value)} d`:"unavailable (incomplete Holocene kv coverage)"}`));
+      strip.append(rect);
+    });
+    svg.append(strip);
+    svg.append(svgElement("text",{x:64,y:16,"text-anchor":"end","font-size":10,fill:"#475569"},"c (d)"));
+  }
+  let visible=0;
+  if(boreReport)boreReport.boreholes.forEach((record,index)=>record.intervals.forEach(interval=>{
+    if(interval.top_nap_m===null||interval.bottom_nap_m===null)return;
+    const upper=Math.min(section.top,interval.top_nap_m),lower=Math.max(section.bottom,interval.bottom_nap_m);
+    if(upper<=lower)return;
+    const colour=boreColour(interval.lithology);
+    const rect=svgElement("rect",{x:px(record.distance_m)-6,y:py(upper),width:12,height:py(lower)-py(upper),
+      fill:colour,stroke:"#42334a","stroke-width":.8,style:"cursor:pointer"});
+    rect.append(svgElement("title",{},`BRO ${record.id} | ${record.offset_m.toFixed(0)} m off-line | ${interval.lithology||"unclassified"} | ${lower.toFixed(2)} to ${upper.toFixed(2)} m NAP`));
+    rect.addEventListener("click",()=>{selectBore(index);$("bore-results").scrollIntoView({behavior:"smooth",block:"start"});});
+    layers.boreholes.append(rect);visible++;
+  }));
+  let headCount=0;
+  const medians=(headReport?.filters||[]).map(record=>record.median_m_nap).filter(Number.isFinite);
+  const headMin=medians.length?Math.min(...medians):0,headMax=medians.length?Math.max(...medians):0;
+  for(const record of headReport?.filters||[]){
+    if(record.screen_mid_m_nap===null||record.median_m_nap===null)continue;
+    layers.heads.append(headGlyph(px,py,record,{colour:headColour(record.median_m_nap,headMin,headMax),
+      label:`h=${record.median_m_nap.toFixed(2)} m`,
+      title:`${record.id} | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`}));
+    if(record.distance_m>=view.left&&record.distance_m<=view.right&&record.screen_top_m_nap>=view.bottom&&record.screen_bottom_m_nap<=view.top)headCount++;
+  }
+  legend(parent,Array.from(entries));
+  if(visible)legend(parent,[["BRO observed sand","#efc451"],["BRO observed clay","#6fa76a"],["BRO observed peat","#8a593b"],["BRO observed loam","#b4b578"],["BRO observed gravel","#d17678"],["BRO other / unclassified","#b9c3c8"]]);
+  if(medians.length)legend(parent,[[`Median head low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`Median head high (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)],["Monitoring screen","#1261a0"]]);
+  $("combined-status").textContent=[
+    regis?.status==="ok"?"REGIS loaded":"REGIS not loaded / unavailable",
+    geotop?.status==="ok"?"GeoTOP loaded":"GeoTOP not loaded / unavailable",
+    boreReport?`${boreReport.boreholes.length} observed borelogs; ${visible} NAP intervals visible`:"Borelogs not loaded",
+    headReport?`${headReport.filters.length} groundwater filters; ${headCount} screens visible`:"Heads not loaded",
+  ].join(" | ");
+  wireSectionPointer(svg,view,section,(distance,elevation)=>modelCellTooltip(distance,elevation,mode));
+  renderLocator(section);
+}
+function headColour(value,minimum,maximum) {
+  const fraction=maximum>minimum?(value-minimum)/(maximum-minimum):.5;
+  return `hsl(${240-240*fraction},80%,36%)`;
+}
+const salinityClasses=[
+  [0.15,"<0.15 g/L","#3182bd"],[0.3,"0.15-0.3 g/L","#41b6c4"],
+  [1,"0.3-1 g/L","#a1dab4"],[3,"1-3 g/L","#fed976"],
+  [10,"3-10 g/L","#fd8d3c"],[Infinity,">=10 g/L","#bd0026"],
+];
+function salinityColour(value) {
+  return Number.isFinite(value)?salinityClasses.find(([upper])=>value<upper)?.[2]||"#bd0026":"#d6dde0";
+}
+function salinityRecordCount(record) {
+  // Geophysical estimates are typically a single measurement with no separate count field;
+  // analyses (ANA) report an aggregated count explicitly.
+  return record.count??(record.kind==="geophysics"?1:null);
+}
+function salinityRecordDateRange(record) {
+  if(record.start_time)return `${record.start_time} to ${record.end_time||"unknown"}`;
+  if(record.datetime)return record.datetime; // A single-measurement date, not a range.
+  return "date unknown";
+}
+function salinityTriplet(model,i,j) {
+  const values=["p25","p50","p75"].map(key=>model[key][i][j]);
+  if(!values.every(Number.isFinite))return "incomplete";
+  return values[0]<=values[1]&&values[1]<=values[2]?"ordered":"crossed";
+}
+function salinityBoundarySegments(model,distances,length,percentile,threshold) {
+  const segments=[],values=model[percentile];
+  for(let i=0;i<values.length;i++)for(let j=0;j<values[i].length;j++){
+    if(salinityTriplet(model,i,j)!=="ordered")continue;
+    const above=values[i][j]>=threshold;
+    const left=i===0?0:(distances[i-1]+distances[i])/2;
+    const right=i===distances.length-1?length:(distances[i]+distances[i+1])/2;
+    if(i+1<values.length&&salinityTriplet(model,i+1,j)==="ordered"&&(values[i+1][j]>=threshold)!==above)
+      segments.push([right,model.layer_bottom[j],right,model.layer_top[j]]);
+    if(j+1<values[i].length&&salinityTriplet(model,i,j+1)==="ordered"&&
+      Math.abs(model.layer_bottom[j]-model.layer_top[j+1])<1e-6&&(values[i][j+1]>=threshold)!==above)
+      segments.push([left,model.layer_bottom[j],right,model.layer_bottom[j]]);
+  }
+  return segments;
+}
+const percentileStyles=[
+  {key:"p75",colour:"#7b1fa2",dash:"2 5",width:5,label:"p75 dotted (purple)"},
+  {key:"p25",colour:"#00695c",dash:"9 5",width:3.5,label:"p25 dashed (teal)"},
+  {key:"p50",colour:"#111827",dash:"",width:1.5,label:"p50 solid (black)"},
+];
+function salinityOverlayLegend(parent,threshold) {
+  const node=document.createElement("div");node.className="legend";
+  for(const style of percentileStyles){
+    const item=document.createElement("span"),sample=svgElement("svg",{width:42,height:16,"aria-hidden":"true"});
+    sample.append(svgElement("line",{x1:1,x2:40,y1:8,y2:8,stroke:style.colour,"stroke-width":style.width,"stroke-dasharray":style.dash}));
+    item.append(sample,document.createTextNode(`${style.label}: ${threshold} g/L boundary`));node.append(item);
+  }
+  parent.append(node);
+  parent.append(text("p",`Diagonal hatching: p25 < ${threshold} <= p75 g/L (threshold-sensitive area). Red crosshatching: crossed percentile order. Grey dots: incomplete percentiles. Boundaries follow shared cell edges only; no line is drawn against missing data or the model edge. Coincident styles can overlap; absence of a boundary means no resolved crossing, not zero uncertainty.`,"muted"));
+}
+function renderSalinitySection({svg,px,py,parent},section) {
+  svg.children[0].setAttribute("fill","#d6dde0");
+  const layer=svgElement("g",{"data-source":"salinity","clip-path":"url(#section-clip)"});svg.append(layer);
+  const display=$("salinity-percentile").value||"combined",combined=display==="combined";
+  const percentile=combined?"p50":display,threshold=Number($("salinity-threshold").value||1);
+  $("salinity-threshold").disabled=!combined;
+  const model=salinityReport?.model;
+  if(model?.status==="ok"){
+    const distances=salinityReport.distance;
+    const defs=svgElement("defs");
+    for(const [id,colour,path] of [
+      ["salinity-range","#142535","M0 8L8 0"],
+      ["salinity-crossed","#b91c1c","M0 0L8 8M0 8L8 0"],
+    ]){
+      const pattern=svgElement("pattern",{id,width:8,height:8,patternUnits:"userSpaceOnUse"});
+      pattern.append(svgElement("path",{d:path,stroke:colour,"stroke-width":1,"stroke-opacity":.65}));defs.append(pattern);
+    }
+    const missing=svgElement("pattern",{id:"salinity-incomplete",width:6,height:6,patternUnits:"userSpaceOnUse"});
+    missing.append(svgElement("circle",{cx:3,cy:3,r:1,fill:"#475569"}));defs.append(missing);svg.append(defs);
+    const uncertainty=svgElement("g",{"data-source":"salinity-uncertainty","clip-path":"url(#section-clip)","pointer-events":"none"});
+    model[percentile].forEach((column,i)=>column.forEach((value,j)=>{
+      if(["p25","p50","p75"].every(key=>!Number.isFinite(model[key][i][j])))return;
+      const upper=Math.min(section.top,model.layer_top[j]),lower=Math.max(section.bottom,model.layer_bottom[j]);
+      if(upper<=lower)return;
+      const left=i===0?0:(distances[i-1]+distances[i])/2;
+      const right=i===distances.length-1?salinityReport.length_m:(distances[i]+distances[i+1])/2;
+      const geometry={x:px(left),y:py(upper),width:px(right)-px(left),height:py(lower)-py(upper)};
+      const rect=svgElement("rect",{...geometry,fill:salinityColour(value)});
+      const format=v=>Number.isFinite(v)?v.toPrecision(4):"missing",state=salinityTriplet(model,i,j);
+      rect.append(svgElement("title",{},`NHI chloride ${percentile}=${format(value)} g/L | p25=${format(model.p25[i][j])}, p50=${format(model.p50[i][j])}, p75=${format(model.p75[i][j])} g/L | p75-p25=${state==="ordered"?format(model.p75[i][j]-model.p25[i][j]):"unavailable"} g/L | percentile order: ${state} | ${lower} to ${upper} m NAP`));
+      layer.append(rect);
+      if(combined){
+        const pattern=state==="crossed"?"salinity-crossed":state==="incomplete"?"salinity-incomplete":
+          model.p25[i][j]<threshold&&model.p75[i][j]>=threshold?"salinity-range":null;
+        if(pattern)uncertainty.append(svgElement("rect",{...geometry,fill:`url(#${pattern})`,"data-uncertainty":pattern}));
+      }
+    }));
+    if(combined){
+      svg.append(uncertainty);
+      for(const style of percentileStyles){
+        const group=svgElement("g",{"data-percentile":style.key,stroke:style.colour,"stroke-width":style.width,
+          "stroke-dasharray":style.dash,"pointer-events":"none",fill:"none"});
+        for(const [x1,z1,x2,z2] of salinityBoundarySegments(model,distances,salinityReport.length_m,style.key,threshold))
+          group.append(svgElement("line",{x1:px(x1),y1:py(z1),x2:px(x2),y2:py(z2)}));
+        uncertainty.append(group);
+      }
+    }
+  }
+  const regisOverlayEntries=renderRegisOverlay(svg,px,py,section);
+  const observations=svgElement("g",{"data-source":"salinity-observations","clip-path":"url(#section-clip)"});svg.append(observations);
+  const records=salinityReport?.measurements.status==="ok"?salinityReport.measurements.records:[];
+  for(const record of records){
+    const x=px(record.distance_m),y=py(record.z_m_nap),colour=salinityColour(record.chloride_g_l);
+    const glyph=svgElement("g",{"data-salinity-record":record.id});
+    glyph.append(svgElement("title",{},`${record.location} | ${record.typecode} (${record.kind}) | Cl=${record.chloride_g_l.toPrecision(4)} g/L (${record.value_field}) | z=${record.z_m_nap} m NAP | ${record.offset_m.toFixed(0)} m off-line | ${salinityRecordDateRange(record)} | n=${salinityRecordCount(record)??"unknown"}`));
+    if(record.screen_top_m_nap!==null)glyph.append(svgElement("line",{x1:x,x2:x,y1:py(record.screen_top_m_nap),y2:py(record.screen_bottom_m_nap),stroke:"#182c3a","stroke-width":5}));
+    if(record.screen_top_m_nap!==null)glyph.append(svgElement("line",{x1:x,x2:x,y1:py(record.screen_top_m_nap),y2:py(record.screen_bottom_m_nap),stroke:colour,"stroke-width":3}));
+    glyph.append(record.kind==="analysis"
+      ?svgElement("circle",{cx:x,cy:y,r:5,fill:colour,stroke:"#182c3a","stroke-width":1.5})
+      :svgElement("path",{d:`M${x} ${y-5}l5 5 -5 5 -5 -5Z`,fill:colour,stroke:"#182c3a","stroke-width":1.2}));
+    observations.append(glyph);
+  }
+  legend(parent,salinityClasses.map(([,label,colour])=>[label,colour]).concat([["No model data","#d6dde0"]]).concat(regisOverlayEntries));
+  if(combined&&model?.status==="ok")salinityOverlayLegend(parent,threshold);
+  parent.append(text("p","Circle: analysis (ANA median). Diamond: geophysical chloride estimate (source typecode in tooltip). Vertical bars show valid source screen intervals. Historical/off-line records are not independent model validation. A light shade over the chloride values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.","muted"));
+  $("combined-status").textContent=salinityReport
+    ?`NHI chloride: ${model.status} | ${combined?`p50 + p25/p50/p75 boundaries at ${threshold} g/L`:percentile} | ${records.length} projected source records within ${salinityReport.buffer_m} m | units g/L`
+    :"Salinity is not loaded. Use Load salinity near cross-section; source errors appear in the salinity analysis panel.";
+}
+function lhmCellEdges(i) {
+  const d=lhmReport.distance;
+  return [i===0?0:(d[i-1]+d[i])/2,i===d.length-1?lhmReport.length_m:(d[i]+d[i+1])/2];
+}
+function nearestLhmIndex(distanceM) {
+  const d=lhmReport.distance;let best=0,bestDiff=Infinity;
+  d.forEach((value,i)=>{const diff=Math.abs(value-distanceM);if(diff<bestDiff){bestDiff=diff;best=i;}});
+  return best;
+}
+function renderLhmSection({svg,px,py,parent,view},section) {
+  svg.children[0].setAttribute("fill","#d6dde0");
+  const layer=svgElement("g",{"data-source":"lhm","clip-path":"url(#section-clip)"});svg.append(layer);
+  if(!lhmReport||lhmReport.status!=="ok"){
+    $("combined-status").textContent=lhmReport?`LHM model: ${lhmReport.error}`:"LHM model is not loaded. Use Load LHM model.";
+    $("combined-status").className=lhmReport?"error":"muted";
+    legend(parent,[]);
+    return;
+  }
+  const variable=$("lhm-colour").value||"chloride_g_l";
+  // While the year movie plays, heads share one colour scale across all years.
+  const scaleReports=lhmMovie.playing?[...lhmYearReports.values()]:[lhmReport];
+  const allValues=scaleReports.flatMap(report=>report.layers.flatMap(l=>l[variable].filter(Number.isFinite)));
+  const headMin=Math.min(...allValues),headMax=Math.max(...allValues);
+  const colourFor=value=>!Number.isFinite(value)?"#d6dde0"
+    :variable==="chloride_g_l"?salinityColour(value):headColour(value,headMin,headMax);
+  lhmReport.layers.forEach(entry=>{
+    entry.top.forEach((top,i)=>{
+      const bottom=entry.bottom[i];if(top===null||bottom===null)return;
+      const upper=Math.min(section.top,top),lower=Math.max(section.bottom,bottom);
+      if(upper<=lower)return;
+      const [left,right]=lhmCellEdges(i);
+      const value=entry[variable][i];
+      const rect=svgElement("rect",{x:px(left),y:py(upper),width:px(right)-px(left),height:py(lower)-py(upper),fill:colourFor(value)});
+      const format=v=>v===null?"unavailable":v.toPrecision(4);
+      rect.append(svgElement("title",{},`LHM layer ${entry.layer} | ${bottom.toFixed(1)} to ${top.toFixed(1)} m NAP | head=${format(entry.head[i])} m | head_fresh=${format(entry.head_fresh[i])} m | Cl=${format(entry.chloride_g_l[i])} g/L`));
+      layer.append(rect);
+    });
+  });
+  const regisOverlayEntries=renderRegisOverlay(svg,px,py,section);
+  svg.append(svgElement("text",{x:80,y:40,"font-size":16,"font-weight":"bold",fill:"#0f172a",stroke:"white",
+    "stroke-width":4,"paint-order":"stroke","pointer-events":"none","data-source":"lhm-year-label"},
+    `LHM ${lhmReport.year} | ${seaLevelText(lhmReport)}${lhmMovie.playing?" | movie":""}`));
+  if($("lhm-streamlines").checked&&lhmReport.streamlines.length){
+    const stream=svgElement("g",{"data-source":"lhm-streamlines","clip-path":"url(#section-clip)","pointer-events":"none",
+      fill:"none",stroke:"#1f2937","stroke-width":1,"stroke-opacity":.6});
+    for(const path of lhmReport.streamlines){
+      const d=path.map(([dist,elev],index)=>`${index===0?"M":"L"}${px(dist)} ${py(elev)}`).join("");
+      stream.append(svgElement("path",{d}));
+    }
+    svg.append(stream);
+  }
+  const screens=svgElement("g",{"data-source":"lhm-head-screens","clip-path":"url(#section-clip)"});svg.append(screens);
+  const comparison=svgElement("g",{"data-source":"lhm-head-comparison","clip-path":"url(#section-clip)"});svg.append(comparison);
+  const comparisons=[],glyphs=[];
+  for(const filter of headReport?.filters||[]){
+    if(filter.screen_mid_m_nap===null)continue;
+    // Every loaded screen is drawn here, matching the lithology/stratigraphy section, even when
+    // no LHM layer exists at this depth/position to compare against (e.g. a deeper screen below
+    // the model's lowest layer at this point); only the difference colour of its circle is conditional.
+    const x=px(filter.distance_m);
+    const bar=svgElement("line",{x1:x,x2:x,y1:py(filter.screen_top_m_nap),y2:py(filter.screen_bottom_m_nap),
+      stroke:"#1261a0","stroke-width":5});
+    bar.append(svgElement("title",{},`${filter.id} | screen ${filter.screen_bottom_m_nap.toFixed(2)} to ${filter.screen_top_m_nap.toFixed(2)} m NAP | median h=${filter.median_m_nap===null?"unavailable":filter.median_m_nap.toFixed(2)+" m NAP"} | ${filter.offset_m.toFixed(0)} m off-line`));
+    screens.append(bar);
+    const i=nearestLhmIndex(filter.distance_m);
+    const match=lhmReport.layers.find(entry=>{
+      const top=entry.top[i],bottom=entry.bottom[i];
+      return top!==null&&bottom!==null&&filter.screen_mid_m_nap<=top&&filter.screen_mid_m_nap>=bottom;
+    });
+    if(filter.median_m_nap===null)continue;
+    const compared=match&&match.head[i]!==null;
+    glyphs.push({filter,compared});
+    if(compared)comparisons.push({filter,lhm:match.head[i],layer:match.layer,difference:match.head[i]-filter.median_m_nap});
+  }
+  const maxAbsDifference=comparisons.length?Math.max(...comparisons.map(c=>Math.abs(c.difference))):0;
+  for(const {filter,compared} of glyphs){
+    const c=compared?comparisons.find(entry=>entry.filter===filter):null;
+    const sign=value=>`${value>=0?"+":""}${value.toFixed(2)}`;
+    comparison.append(headGlyph(px,py,filter,c?{
+      colour:headDifferenceColour(c.difference,maxAbsDifference),outline:"#1f2937",lineColour:"#334155",
+      label:`\u0394=${sign(c.difference)} m`,
+      title:`${filter.id} | BRO median head ${filter.median_m_nap.toFixed(2)} m NAP vs LHM layer ${c.layer} head ${c.lhm.toFixed(2)} m NAP (difference ${c.difference.toFixed(2)} m, LHM ${c.difference>=0?"higher":"lower"}) | screen ${filter.screen_bottom_m_nap.toFixed(2)} to ${filter.screen_top_m_nap.toFixed(2)} m NAP`,
+    }:{
+      colour:"#cbd5e1",outline:"#1f2937",lineColour:"#334155",
+      label:`h=${filter.median_m_nap.toFixed(2)} m`,
+      title:`${filter.id} | median h=${filter.median_m_nap.toFixed(2)} m NAP | no LHM layer at this screen's depth/position to compare with`,
+    }));
+  }
+  renderLhmHeadComparisonTable(comparisons);
+  const screenLegend=(headReport?.filters||[]).some(f=>f.screen_mid_m_nap!==null)?[["Monitoring screen","#1261a0"]]:[];
+  legend(parent,(variable==="chloride_g_l"?salinityClasses.map(([,label,colour])=>[label,colour]):
+    [[`Low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`High (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)]]).concat(regisOverlayEntries,screenLegend));
+  if(maxAbsDifference>0)legend(parent,[
+    [`LHM lower (-${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(-maxAbsDifference,maxAbsDifference)],
+    ["LHM \u2248 BRO (0 m)",headDifferenceColour(0,maxAbsDifference)],
+    [`LHM higher (+${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(maxAbsDifference,maxAbsDifference)],
+  ]);
+  parent.append(text("p",`LHM ${lhmReport.year} fresh-salt model run (LHM4.1-ZZ V35kpslr transient scenario). Streamlines (thin lines) show flow direction from a projected-flux stream function, not particle travel time or flow perpendicular to the line. Every loaded BRO screen is shown as a blue bar, as in the lithology/stratigraphy section. As in the lithology section, a circle marks each screen's midpoint and a dashed line leads to a diamond at its BRO median head; here the circle's colour is the difference between the nearest LHM layer's head and that median (\u0394, red = LHM higher, blue = LHM lower, white \u2248 no difference). Grey circles have no LHM layer at that depth/position to compare against. A light shade over the LHM values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.`,"muted"));
+  $("combined-status").textContent=`LHM ${lhmReport.year}: ${lhmReport.layers.length} layers visible | ${lhmReport.streamlines.length} streamline(s) | colour by ${variable}${lhmReport.from_cache?" | reused from disk cache":""}`;
+  $("combined-status").className="muted";
+}
+function headGlyph(px,py,record,{colour,label,title,outline="white",lineColour=colour}) {
+  const x=px(record.distance_m),z=py(record.screen_mid_m_nap),h=py(record.median_m_nap);
+  const group=svgElement("g",{"data-head-filter":record.id});
+  group.append(svgElement("title",{},title));
+  group.append(svgElement("line",{x1:x,x2:x,y1:py(record.screen_top_m_nap),y2:py(record.screen_bottom_m_nap),stroke:"#1261a0","stroke-width":5}));
+  group.append(svgElement("line",{x1:x,x2:x,y1:z,y2:h,stroke:lineColour,"stroke-dasharray":"4 3","stroke-width":1.5}));
+  group.append(svgElement("circle",{cx:x,cy:z,r:5,fill:colour,stroke:outline,"stroke-width":1.5}));
+  group.append(svgElement("path",{d:`M${x} ${h-5}l5 5 -5 5 -5 -5Z`,fill:"white",stroke:lineColour,"stroke-width":2}));
+  group.append(svgElement("text",{x:x+8,y:z-7,fill:lineColour,"font-size":12,stroke:"white","stroke-width":3,"paint-order":"stroke"},label));
+  return group;
+}
+function headDifferenceColour(difference,maxAbsDifference) {
+  if(!Number.isFinite(difference))return "#7c2d12";
+  const scale=maxAbsDifference>0?Math.min(Math.abs(difference)/maxAbsDifference,1):0;
+  const lightness=92-42*scale;
+  return difference>=0?`hsl(6,75%,${lightness}%)`:`hsl(216,75%,${lightness}%)`;
+}
+function renderLhmHeadComparisonTable(comparisons) {
+  table("lhm-head-comparison",["Well/filter","Distance (m)","LHM layer","BRO median head (m NAP)","LHM head (m NAP)","Difference (m)"],
+    comparisons.map(({filter,lhm,layer,difference})=>[`${filter.well_id} / ${filter.tube_nr}`,filter.distance_m.toFixed(0),layer,
+      filter.median_m_nap.toFixed(2),lhm.toFixed(2),difference.toFixed(2)]));
+}
+function clearSalinity() {
+  salinityReport=null;salinityFailed=false;$("salinity-results").hidden=true;$("download-salinity").disabled=true;
+}
+function renderSalinity() {
+  const data=salinityReport;$("salinity-results").hidden=false;
+  $("salinity-status").textContent=`Salinity sources: ${data.status} | ${data.created} | observation buffer ${data.buffer_m} m. Select Groundwater salinity in the cross-section dropdown.`;
+  $("salinity-status").className=data.status==="ok"?"muted":"warning";
+  const summary=$("salinity-summary");summary.replaceChildren();
+  data.summary.forEach(paragraph=>summary.append(text("p",paragraph)));
+  const uncertainty=$("salinity-uncertainty");uncertainty.replaceChildren();
+  if(data.uncertainty){
+    data.uncertainty.summary.forEach(paragraph=>uncertainty.append(text("p",paragraph)));
+    data.uncertainty.warnings.forEach(w=>uncertainty.append(text("p",w,"warning")));
+    const percent=value=>`${value.toFixed(1)}%`;
+    table("salinity-uncertainty-table",["Threshold (g/L)","All three below","p25-p75 straddles","All three at/above"],
+      (data.uncertainty.thresholds||[]).map(row=>[row.chloride_g_l,percent(row.all_below_pct),percent(row.straddles_pct),percent(row.all_at_or_above_pct)]));
+  }else{
+    $("salinity-uncertainty-table").replaceChildren();
+    uncertainty.append(text("p","Reload salinity after restarting the backend to calculate percentile uncertainty statistics.","warning"));
+  }
+  const depths=$("salinity-boundary-depths");depths.replaceChildren();
+  const boundaries=data.uncertainty?.boundary_depths||[];
+  for(const boundary of boundaries){
+    depths.append(text("p",boundary.summary));
+    const unresolved=Object.entries(boundary.unresolved_percentile_column_counts).map(([reason,count])=>`${reason.replaceAll("_"," ")}: ${count}`).join("; ");
+    if(unresolved)depths.append(text("p",`${boundary.chloride_g_l} g/L unresolved percentile-column counts: ${unresolved}. These counts include each percentile separately.`,"warning"));
+  }
+  if(!boundaries.length)depths.append(text("p","Boundary-depth comparisons are unavailable. Reload salinity after restarting the backend; see model/source status.","warning"));
+  const metres=value=>value===null?"Unresolved":value.toFixed(1);
+  table("salinity-boundary-table",["Cl (g/L)","Comparable transect","p50 elevation range (m NAP)","Median p25-p75 boundary separation (m)","Separation range (m)","Median source-grid bracket envelope (m)"],
+    boundaries.map(boundary=>{
+      const stats=boundary.statistics;
+      return [boundary.chloride_g_l,`${boundary.comparable_length_pct.toFixed(0)}%`,
+        stats?`${metres(stats.p50_elevation_min_m_nap)} to ${metres(stats.p50_elevation_max_m_nap)}`:"Unresolved",
+        stats?metres(stats.spread_length_weighted_median_m):"Unresolved",
+        stats?`${metres(stats.spread_min_m)} to ${metres(stats.spread_max_m)}`:"Unresolved",
+        stats?metres(stats.grid_bracket_span_length_weighted_median_m):"Unresolved"];
+    }));
+  const records=data.measurements.status==="ok"?data.measurements.records:[];
+  table("salinity-table",["Location / type","Distance / offset (m)","Elevation (m NAP)","Cl (g/L)","Source field / n","Source dates"],
+    records.map(record=>[`${record.location} / ${record.typecode}`,`${record.distance_m.toFixed(0)} / ${record.offset_m.toFixed(0)}`,
+      record.z_m_nap,record.chloride_g_l,`${record.value_field} / ${salinityRecordCount(record)??"unknown"}`,
+      salinityRecordDateRange(record)]));
+  const sources=$("salinity-sources");sources.replaceChildren();
+  for(const [label,item] of [["NHI 3D chloride",data.model],["Analyses/geophysics",data.measurements]]){
+    sources.append(text("h3",label));
+    if(item.status!=="ok"){sources.append(text("p",item.error,"error"));continue;}
+    sources.append(text("p",item.source,"muted"));
+    item.warnings.forEach(w=>sources.append(text("p",w,"warning")));
+  }
+  const warned=records.filter(record=>record.warnings.length);
+  if(warned.length)sources.append(text("p",`${warned.length} record(s) have missing/inconsistent screen intervals; only their source elevation is plotted. See JSON for per-record warnings.`,"warning"));
+  $("download-salinity").disabled=false;renderCombined();
+}
+function renderSalinityLocations() {
+  const data=salinityLocations;salinityMarkers.clearLayers();
+  for(const record of data.locations){
+    const analysis=record.typecodes.includes("ANA"),geophysics=record.typecodes.some(kind=>kind!=="ANA");
+    const colour=analysis&&geophysics?"#5b21b6":analysis?"#b83280":"#795548";
+    const popup=document.createElement("div");popup.append(text("strong",record.location));
+    popup.append(text("p",`Methods: ${record.typecodes.join(", ")} | ${record.record_count} source record(s).`));
+    if(record.elevation_min_m_nap!==null)popup.append(text("p",`Source elevations: ${record.elevation_min_m_nap.toFixed(2)} to ${record.elevation_max_m_nap.toFixed(2)} m NAP.`));
+    popup.append(text("p","Historical location metadata only, not a current salinity value. Select a transect and load salinity for concentrations within the observation buffer.","muted"));
+    L.circleMarker([record.latitude,record.longitude],{renderer:boreRenderer,radius:5,color:"#fff",weight:1.2,
+      fillColor:colour,fillOpacity:.95,bubblingMouseEvents:false})
+      .bindTooltip(text("span",`${record.location} | ${record.typecodes.join(", ")} | ${record.record_count} records`))
+      .bindPopup(popup).addTo(salinityMarkers);
+  }
+  $("map-salinity-status").textContent=`${data.locations.length} salinity measurement/estimate sites in the visible area (${data.locations.reduce((sum,site)=>sum+site.record_count,0)} depth/method records). Locations only; all historical dates and depths.`;
+  $("map-salinity-status").className=Object.keys(data.excluded).length?"warning":"muted";
+  const sources=$("map-salinity-sources");sources.replaceChildren();
+  sources.append(text("p",`${data.source} | retrieved ${data.created} | ${data.crs}`,"muted"));
+  data.warnings.forEach(w=>sources.append(text("p",w,"muted")));
+}
+function queueSalinityLocations(force=false) {
+  if(force)salinityLocationBoundsKey="";
+  if(!sourceOn("salinity")||!map?.hasLayer(salinityMarkers))return;
+  salinityLocationGeneration++;salinityRefreshPending=true;
+  clearTimeout(salinityLocationTimer);salinityLocationTimer=setTimeout(loadSalinityLocations,250);
+}
+async function loadSalinityLocations() {
+  if(!map.hasLayer(salinityMarkers))return;
+  if(salinityLocationsLoading){salinityRefreshPending=true;return;}
+  salinityRefreshPending=false;
+  const bounds=map.getBounds(),payload={bounds:{west:bounds.getWest(),south:bounds.getSouth(),east:bounds.getEast(),north:bounds.getNorth()}};
+  const key=JSON.stringify(payload.bounds);
+  if(salinityLocations&&salinityLocationBoundsKey===key){renderSalinityLocations();return;}
+  const generation=salinityLocationGeneration;
+  salinityLocationsLoading=true;
+  $("map-salinity-status").textContent="Loading local salinity site locations in the background...";
+  $("map-salinity-status").className="muted";
+  try{
+    const data=await requestData("/api/salinity-locations",payload,
+      progress=>{if(generation===salinityLocationGeneration)$("map-salinity-status").textContent=`Loading salinity site locations (${progress})...`;},
+      ()=>generation===salinityLocationGeneration&&map.hasLayer(salinityMarkers));
+    salinityLocations=data;salinityLocationBoundsKey=key;renderSalinityLocations();
+  }catch(error){
+    if(generation===salinityLocationGeneration&&map.hasLayer(salinityMarkers)){
+      $("map-salinity-status").textContent=`Salinity location search failed: ${error.message}`;$("map-salinity-status").className="error";
+    }
+  }finally{
+    salinityLocationsLoading=false;
+    if(salinityRefreshPending&&map.hasLayer(salinityMarkers)){clearTimeout(salinityLocationTimer);salinityLocationTimer=setTimeout(loadSalinityLocations,0);}
+  }
+}
+$("reload-salinity-locations").onclick=()=>queueSalinityLocations(true);
+async function loadSalinity(isCurrent=()=>true) {
+  $("salinity-results").hidden=false;
+  $("salinity-status").textContent="Loading local NHI chloride and nearby source records in the background...";
+  try{
+    const data=await requestData("/api/salinity",{
+      coordinates:coordinates.map(([lat,lon])=>[lon,lat]),buffer_m:Number($("bore-buffer").value),
+      top:Number($("top").value),bottom:Number($("bottom").value),
+    },progress=>{$("salinity-status").textContent=`Loading salinity in the background (${progress})...`;},isCurrent);
+    salinityReport=data;renderSalinity();return data;
+  }catch(error){$("salinity-status").textContent=`Salinity load failed: ${error.message}`;$("salinity-status").className="error";throw error;}
+}
+function loadSalinityOnce() {
+  if(!salinityPromise){
+    salinityFailed=false;
+    const generation=autoLoadGeneration;
+    salinityPromise=loadSalinity(()=>generation===autoLoadGeneration)
+      .catch(error=>{if(error?.name!=="AbortError")salinityFailed=true;throw error;})
+      .finally(()=>{salinityPromise=null;queueAutoLoad();});
+  }
+  return salinityPromise;
+}
+async function loadSalinityOnly() {
+  try{const data=await loadSalinityOnce();setStatus(`Salinity analysis: ${data.status}.`,data.status!=="ok");}
+  catch(error){if(error?.name!=="AbortError")setStatus(`Salinity load failed: ${error.message}`,true);}
+}
+$("load-salinity").onclick=loadSalinityOnly;
+$("download-salinity").onclick=()=>downloadJSON(salinityReport,"salinity-section.json");
+for(const id of ["salinity-percentile","salinity-threshold"])$(id).onchange=renderCombined;
+// Every successfully loaded year for the current line/window, so switching years and the year
+// movie reuse results instead of re-requesting them. Cleared when the line or window changes.
+const lhmYearReports=new Map();
+let lhmYearGeneration=0;
+function clearLhm() {
+  stopLhmMovie(false);lhmYearReports.clear();lhmYearGeneration++;
+  lhmReport=null;lhmFailed=false;$("lhm-results").hidden=true;$("download-lhm").disabled=true;
+}
+function seaLevelText(report,year=report?.year) {
+  const rise=report?.sea_level_rise_by_year?.[String(year)];
+  return Number.isFinite(rise)?`sea level ${rise>0?"+":""}${rise} m`:"sea level unknown";
+}
+async function loadLhm(isCurrent=()=>true) {
+  $("lhm-results").hidden=false;
+  const requestedYear=Number($("lhm-year").value)||lhmYearFallback;
+  $("lhm-status").textContent=`Sampling the LHM fresh-salt model run (${requestedYear}) in the background...`;
+  $("lhm-status").className="muted";
+  try{
+    const data=await requestData("/api/lhm-section",{
+      coordinates:coordinates.map(([lat,lon])=>[lon,lat]),
+      top:Number($("top").value),bottom:Number($("bottom").value),year:requestedYear,
+    },progress=>{$("lhm-status").textContent=`Loading LHM model in the background (${progress})...`;},isCurrent);
+    if(data.status==="ok")lhmYearReports.set(data.year,data);
+    lhmReport=data;renderLhm();return data;
+  }catch(error){$("lhm-status").textContent=`LHM load failed: ${error.message}`;$("lhm-status").className="error";throw error;}
+}
+// The year selector only ever contains a single placeholder option (2020) until the first
+// successful load reports the model's real available_years; this constant is used only for
+// that very first request, before the dropdown has anything else to read from.
+const lhmYearFallback=2020;
+function populateLhmYearOptions(availableYears,selectedYear,data) {
+  const select=$("lhm-year");
+  const currentYears=Array.from(select.children,option=>Number(option.value));
+  if(currentYears.length===availableYears.length&&currentYears.every((year,i)=>year===availableYears[i])){
+    select.value=String(selectedYear);return;
+  }
+  select.replaceChildren(...availableYears.map(year=>{
+    const option=document.createElement("option");option.value=String(year);
+    option.textContent=`${year} (${seaLevelText(data,year)})`;
+    return option;
+  }));
+  select.value=String(selectedYear);
+}
+function renderLhm() {
+  const data=lhmReport;
+  if(data.available_years)populateLhmYearOptions(data.available_years,data.year??data.requested_year,data);
+  $("lhm-play").disabled=!(data.status==="ok"&&data.available_years?.length>1);
+  if(data.status==="ok"){
+    $("lhm-status").textContent=`LHM ${data.year} (${seaLevelText(data)}) loaded${data.from_cache?" (reused from disk cache)":""}: ${data.layers.length} layers, ${data.streamlines.length} streamlines.`;
+    $("lhm-status").className="muted";
+  }else{
+    $("lhm-status").textContent=`LHM model unavailable: ${data.error}`;$("lhm-status").className="error";
+  }
+  const sources=$("lhm-sources");sources.replaceChildren();
+  sources.append(text("p",`${data.source||""} | ${data.retrieved_at}`,"muted"));
+  (data.warnings||[]).forEach(w=>sources.append(text("p",w,"warning")));
+  $("download-lhm").disabled=data.status!=="ok";
+  renderCombined();
+}
+function loadLhmOnce() {
+  if(!lhmPromise){
+    lhmFailed=false;
+    const generation=autoLoadGeneration;
+    lhmPromise=loadLhm(()=>generation===autoLoadGeneration)
+      .catch(error=>{if(error?.name!=="AbortError")lhmFailed=true;throw error;})
+      .finally(()=>{lhmPromise=null;queueAutoLoad();});
+  }
+  return lhmPromise;
+}
+async function loadLhmOnly() {
+  try{const data=await loadLhmOnce();setStatus(`LHM model: ${data.status}.`,data.status!=="ok");}
+  catch(error){if(error?.name!=="AbortError")setStatus(`LHM model load failed: ${error.message}`,true);}
+}
+$("load-lhm").onclick=loadLhmOnly;
+$("download-lhm").onclick=()=>downloadJSON(lhmReport,"lhm-section.json");
+for(const id of ["lhm-colour","lhm-streamlines"])$(id).onchange=renderCombined;
+$("lhm-year").onchange=()=>{
+  stopLhmMovie();
+  const cached=lhmYearReports.get(Number($("lhm-year").value));
+  if(cached){lhmReport=cached;renderLhm();return Promise.resolve();}
+  lhmReport=null;lhmFailed=false;
+  return loadLhmOnly();
+};
+// Year movie: steps through every available year (2020 onwards) for the current line, loading
+// any missing year first (each ~1 s, then cached), and loops until paused. Heads are coloured on
+// one scale across all years while playing, so colour changes mean real head changes.
+const lhmMovie={playing:false,preparing:false,timer:null};
+function stopLhmMovie(redraw=true) {
+  clearTimeout(lhmMovie.timer);lhmMovie.timer=null;
+  const wasPlaying=lhmMovie.playing;
+  lhmMovie.playing=false;lhmMovie.preparing=false;
+  $("lhm-play").textContent="Play years as movie";
+  // Back to this year's own head colour scale.
+  if(redraw&&wasPlaying&&$("mode").value==="lhm"&&lhmReport)renderCombined();
+}
+async function playLhmMovie() {
+  if(lhmMovie.playing||lhmMovie.preparing){stopLhmMovie();return;}
+  if(!lhmReport||lhmReport.status!=="ok")return;
+  const generation=lhmYearGeneration,years=[...lhmReport.available_years];
+  lhmMovie.preparing=true;$("lhm-play").textContent="Stop movie";
+  try{
+    for(const [index,year] of years.entries()){
+      if(lhmYearReports.has(year))continue;
+      $("lhm-status").textContent=`Preparing movie: loading LHM ${year} (${index+1}/${years.length})...`;
+      const data=await requestData("/api/lhm-section",{
+        coordinates:coordinates.map(([lat,lon])=>[lon,lat]),
+        top:Number($("top").value),bottom:Number($("bottom").value),year,
+      },()=>{},()=>generation===lhmYearGeneration&&lhmMovie.preparing);
+      if(data.status!=="ok")throw Error(`LHM ${year}: ${data.error}`);
+      lhmYearReports.set(data.year,data);
+    }
+  }catch(error){
+    if(error?.name!=="AbortError"&&generation===lhmYearGeneration){
+      stopLhmMovie();$("lhm-status").textContent=`Movie unavailable: ${error.message}`;$("lhm-status").className="error";
+    }
+    return;
+  }
+  if(generation!==lhmYearGeneration||!lhmMovie.preparing)return;
+  lhmMovie.preparing=false;lhmMovie.playing=true;
+  let index=Math.max(0,years.indexOf(lhmReport.year));
+  const step=()=>{
+    if(!lhmMovie.playing||generation!==lhmYearGeneration)return;
+    if($("mode").value!=="lhm"){stopLhmMovie();return;}  // switching view pauses the movie
+    lhmReport=lhmYearReports.get(years[index]);
+    renderLhm();
+    index=(index+1)%years.length;
+    lhmMovie.timer=setTimeout(step,Number($("lhm-frame-ms").value)||1500);
+  };
+  step();
+}
+$("lhm-play").onclick=playLhmMovie;
+$("refresh-lhm-cache").onclick=async()=>{
+  setBusy(true);
+  setStatus("Clearing the persistent LHM model cache...");
+  try{
+    const data=await requestData("/api/lhm-cache/refresh",{});
+    clearLhm();renderCombined();
+    setStatus(`Removed ${data.removed_entries} cached LHM section entries. Reload the LHM model for the current line.`);
+  }catch(error){setStatus(`LHM cache refresh failed: ${error.message}`,true);}
+  finally{setBusy(false);}
+};
+function clearHeads() {
+  headReport=null;headsFailed=false;$("head-results").hidden=true;
+  if(headLocations)renderHeadLocations();
+  renderCombined();
+}
+function renderHeadLocations() {
+  const data=headLocations;
+  headMarkers.clearLayers();
+  const loaded=new Map((headReport?.filters||[]).map(record=>[record.id,record]));
+  const locations=new Map(data.locations.map(record=>[record.id,record]));
+  for(const record of headReport?.filters||[])locations.set(record.id,record);
+  const wells=new Map();
+  for(const record of locations.values()){
+    if(!wells.has(record.well_id))wells.set(record.well_id,[]);
+    wells.get(record.well_id).push(record);
+  }
+  for(const records of wells.values()){
+    const record=records[0],underReview=records.some(filter=>filter.under_review);
+    const createPopup=()=>{
+      const popup=document.createElement("div");
+      popup.append(text("strong",record.well_id));
+      if(underReview)popup.append(text("p","Under review: use the data with caution.","warning"));
+      if(record.location_retrieved_at)popup.append(text("p",`Location retrieved: ${record.location_retrieved_at}. Cached until manually refreshed.`,"muted"));
+      for(const tube of records){
+        const filter=loaded.get(tube.id);
+        popup.append(text("p",`Filter ${tube.tube_nr}: dossier coverage ${tube.first_date} to ${tube.last_date}.`,"muted"));
+        if(tube.metadata_retrieved_at)popup.append(text("p",`Availability metadata retrieved: ${tube.metadata_retrieved_at}.`,"muted"));
+        if(filter)popup.append(text("p",filter.median_m_nap===null?"No usable recent measurements.":`Median head: ${filter.median_m_nap.toFixed(2)} m NAP; ${filter.count} measurements.`));
+        if(filter?.retrieved_at)popup.append(text("p",`Head series downloaded: ${filter.retrieved_at}${filter.from_cache?" (disk cache)":""}.`,"muted"));
+      }
+      if(records.some(tube=>loaded.has(tube.id))){
+        const button=text("button","View head analysis");
+        button.onclick=()=>$("head-results").scrollIntoView({behavior:"smooth",block:"start"});popup.append(button);
+      }
+      if(records.some(tube=>!loaded.has(tube.id)))popup.append(text("p","Location metadata only for unloaded filters. Use Load heads near cross-section to retrieve measurements within the selected-line buffer.","muted"));
+      return popup;
+    };
+    L.circleMarker([record.latitude,record.longitude],{renderer:boreRenderer,radius:6,
+      color:underReview?"#b45309":"#fff",weight:1.5,fillColor:"#1261a0",fillOpacity:.9,bubblingMouseEvents:false})
+      .bindTooltip(()=>text("span",`${record.well_id} / ${records.length} filter(s) with heads since 2000${underReview?" / under review":""}`))
+      .bindPopup(createPopup).addTo(headMarkers);
+  }
+  $("map-head-status").textContent=`${data.locations.length} groundwater filters in the visible area have BRO dossier coverage overlapping 2000-present. ${headReport?.filters.length||0} near-line series loaded.${data.failures.length?" Location inventory is incomplete; see search details.":""}`;
+  $("map-head-status").className=data.status==="ok"?"muted":"warning";
+  const details=$("map-head-sources");details.replaceChildren();
+  details.append(text("p",`${data.source} | retrieved ${data.created} | ${data.searched_wells} wells checked | EPSG:28992`));
+  data.warnings.forEach(w=>details.append(text("p",w,"muted")));
+  data.failures.forEach(f=>details.append(text("p",`${f.id}: ${f.error}`,"error")));
+}
+function renderHeads() {
+  const data=headReport;$("head-results").hidden=false;
+  $("head-status").textContent=`${data.filters.length} filters retrieved within ${data.buffer_m} m of the cross-section; ${data.filters.filter(record=>record.median_m_nap!==null).length} with usable heads. Period: 2000-01-01 to ${data.period_end}. ${data.failures.length} source failure(s).`;
+  $("head-status").className=data.status==="ok"?"muted":"warning";
+  const flow=$("head-flow");flow.replaceChildren();
+  data.flow.summary.forEach(paragraph=>flow.append(text("p",paragraph)));
+  data.flow.warnings.forEach(warning=>flow.append(text("p",warning,"warning")));
+  const value=number=>number===null?"Unavailable":number.toFixed(2);
+  table("head-table",["Well / filter","Distance / offset (m)","Screen bottom to top (m NAP)","Median head (m NAP)","Used / downloaded","Actual measurement coverage (UTC)","Quality qualifiers"],
+    data.filters.map(record=>[record.id,`${record.distance_m.toFixed(0)} / ${record.offset_m.toFixed(0)}`,
+      `${value(record.screen_bottom_m_nap)} to ${value(record.screen_top_m_nap)}`,value(record.median_m_nap),
+      `${record.count} / ${record.downloaded_count}`,`${record.first_measurement||"None"} to ${record.last_measurement||"None"}`,
+      Object.entries(record.qualifier_counts).map(([key,count])=>`${key}: ${count}`).join("; ")]));
+  table("head-comparisons",["Type","Filter pair","Potential direction","Head difference (m)","Gradient (m/m)","Common months"],
+    ["lateral","vertical"].flatMap(kind=>data.flow[kind].map(pair=>[kind,`${pair.from_filter} / ${pair.to_filter}`,
+      pair.direction,pair.head_difference_m.toFixed(3),pair.gradient.toExponential(2),
+      `${pair.common_months} (${pair.first_common_month} to ${pair.last_common_month})`])));
+  const sources=$("head-sources");sources.replaceChildren();
+  sources.append(text("p",`${data.source} | retrieved ${data.created} | coordinates ${data.crs} | heads m NAP | timestamps UTC`,"muted"));
+  data.warnings.forEach(w=>sources.append(text("p",w,"muted")));
+  data.failures.forEach(f=>sources.append(text("p",`${f.id}: ${f.error}`,"error")));
+  data.filters.forEach(record=>record.warnings.forEach(w=>sources.append(text("p",`${record.id}: ${w}`,"warning"))));
+  data.filters.forEach(record=>{
+    if(record.retrieved_at)sources.append(text("p",`${record.id}: ${record.from_cache?"reused from disk cache":"downloaded"}; original retrieval/cutoff ${record.retrieved_at}.`,"muted"));
+  });
+  if(headLocations)renderHeadLocations();
+  renderCombined();
+}
+async function loadHeads(isCurrent=()=>true) {
+  $("head-results").hidden=false;
+  $("head-status").textContent="Finding recent filters along the cross-section and downloading 2000-present head measurements...";
+  $("head-status").className="muted";
+  try{
+    const data=await requestData("/api/heads",{coordinates:coordinates.map(([lat,lon])=>[lon,lat]),
+      top:Number($("top").value),bottom:Number($("bottom").value),buffer_m:Number($("bore-buffer").value)},
+      progress=>{$("head-status").textContent=`Loading 2000-present heads in the background (${progress}). The map remains available.`;},isCurrent);
+    headReport=data;renderHeads();return data;
+  }catch(error){
+    $("head-status").textContent=`Head measurements could not load: ${error.message}`;$("head-status").className="error";throw error;
+  }
+}
+function loadHeadsOnce() {
+  // A request for an older line never blocks the current one: it is superseded right away
+  // (and cancels itself on the server at its next poll).
+  if(!headsPromise||headsPromiseGeneration!==autoLoadGeneration){
+    headsFailed=false;
+    const generation=autoLoadGeneration;
+    const promise=loadHeads(()=>generation===autoLoadGeneration)
+      .catch(error=>{if(error?.name!=="AbortError"&&generation===autoLoadGeneration)headsFailed=true;throw error;})
+      .finally(()=>{if(headsPromise===promise){headsPromise=null;queueAutoLoad();}});
+    headsPromise=promise;headsPromiseGeneration=generation;
+  }
+  return headsPromise;
+}
+$("load-heads").onclick=async()=>{
+  setStatus("Loading recent groundwater heads near the cross-section...");
+  clearHeads();
+  try{
+    const data=await loadHeadsOnce();
+    setStatus(data.status==="ok"?"Groundwater heads and flow-pattern summary loaded.":"Head retrieval is incomplete; see source failures.",data.status!=="ok");
+  }catch(error){if(error?.name!=="AbortError")setStatus(error.message,true);}
+};
+// The section's heads carry medians only; the individual measurements (tens of MB for a line)
+// are requested only for this download.
+$("download-heads").onclick=async()=>{
+  if(!headReport)return;
+  const button=$("download-heads");button.disabled=true;
+  $("head-status").textContent="Preparing the download with all individual head measurements...";
+  try{
+    const data=await requestData("/api/heads",{coordinates:headReport.coordinates_wgs84,top:headReport.top,
+      bottom:headReport.bottom,buffer_m:headReport.buffer_m,include_measurements:true},
+      progress=>{$("head-status").textContent=`Preparing the download with all head measurements (${progress})...`;});
+    downloadJSON(data,"groundwater-heads.json");
+    $("head-status").textContent="Downloaded all individual head measurements for the loaded filters.";
+  }catch(error){
+    $("head-status").textContent=`Head download failed: ${error.message}`;$("head-status").className="error";
+  }finally{button.disabled=false;}
+};
+$("refresh-head-cache").onclick=async()=>{
+  setBusy(true);locationGeneration++;
+  setStatus("Clearing the persistent BRO head cache...");
+  try{
+    const data=await requestData("/api/head-cache/refresh",{});
+    headReport=null;headsFailed=false;headLocations=null;headLocationBoundsKey="";
+    headMarkers.clearLayers();$("map-head-sources").replaceChildren();
+    $("head-results").hidden=true;renderCombined();queueLocations();
+    setStatus(`Removed ${data.removed_entries} cached entries. Reloading visible head locations; use Load heads near cross-section for updated series.`);
+  }catch(error){setStatus(`Head cache refresh failed: ${error.message}`,true);}
+  finally{setBusy(false);}
+};
+$("refresh-geology-cache").onclick=async()=>{
+  setBusy(true);locationGeneration++;
+  setStatus("Clearing the persistent borehole/geology cache...");
+  try{
+    const data=await requestData("/api/geology-cache/refresh",{});
+    report=null;geologyFailed=false;boreReport=null;$("results").hidden=true;$("bore-results").hidden=true;
+    boreMarkers.clearLayers();$("bore-sources").replaceChildren();$("bore-select").replaceChildren();
+    $("fit-bores").disabled=true;$("download-bores").disabled=true;
+    renderCombined();queueLocations();
+    setStatus(`Removed ${data.removed_entries} cached borehole/geology entries. Reloading visible borehole locations; reload the section or individual logs for updated data.`);
+  }catch(error){setStatus(`Borehole/geology cache refresh failed: ${error.message}`,true);}
+  finally{setBusy(false);}
+};
+$("load-nomenclator").onclick=async()=>{
+  setBusy(true);
+  $("nomenclator-status").textContent="Fetching the DINOloket stratigraphic nomenclator (about 40 formation pages)...";
+  $("nomenclator-status").className="muted";
+  try{
+    const data=await requestData("/api/nomenclator/refresh",{},
+      progress=>{$("nomenclator-status").textContent=`Fetching DINOloket formation pages (${progress})...`;});
+    $("nomenclator-status").textContent=`Loaded ${data.formation_count} DINOloket formations (retrieved ${data.retrieved_at}).${data.failed_formations.length?` ${data.failed_formations.length} page(s) failed: ${data.failed_formations.join("; ")}.`:""} Reload the section to attach ages and environments.`;
+    $("nomenclator-status").className=data.failed_formations.length?"warning":"muted";
+    setStatus("DINOloket stratigraphic reference loaded. Reload the section to show depositional age and environment.");
+  }catch(error){$("nomenclator-status").textContent=`DINOloket reference load failed: ${error.message}`;$("nomenclator-status").className="error";}
+  finally{setBusy(false);}
+};
+function boreColour(soil) {
+  const name=(soil||"").toLowerCase();
+  for(const [suffix,colour] of [["veen","#8a593b"],["klei","#6fa76a"],["leem","#b4b578"],["zand","#efc451"],["grind","#d17678"]])
+    if(name.endsWith(suffix))return colour;
+  return "#b9c3c8";
+}
+function boreDepth(value) {return value===null?"Unavailable":`${value.toFixed(2)} m`;}
+function reviewLabel(record) {return record.under_review===true?" / in onderzoek":"";}
+function selectBore(index) {
+  $("bore-select").value=String(index);renderBoreLog();
+}
+function renderBoreLog() {
+  const record=boreReport?.boreholes[Number($("bore-select").value)];
+  for(const id of ["bore-details","bore-log","bore-intervals"])$(id).replaceChildren();
+  if(!record)return;
+  $("bore-details").append(text("p",`${record.id} / ${record.object_type} | ${(record.distance_m/1000).toFixed(2)} km from A | ${record.offset_m.toFixed(0)} m off-line | RD ${record.x_rd.toFixed(1)}, ${record.y_rd.toFixed(1)}`));
+  if(record.retrieved_at)$("bore-details").append(text("p",`${record.from_cache?"Reused from disk cache":"Downloaded"} | original retrieval ${record.retrieved_at}. Kept until the borehole/geology cache is refreshed.`,"muted"));
+  if(record.under_review===true)$("bore-details").append(text("p","In onderzoek: BRO is investigating this record; use its data with caution.","warning"));
+  $("bore-details").append(text("p",`Reported reference elevation: ${boreDepth(record.reference_elevation_m)}; datum: ${record.vertical_datum||"unavailable"}. Depth is measured downward from this borehole reference level, not from NAP.`,"muted"));
+  record.warnings.forEach(w=>$("bore-details").append(text("p",w,"warning")));
+  if(record.intervals.length){
+    const depth=Math.max(...record.intervals.map(i=>i.bottom_depth_m));
+    const svg=svgElement("svg",{viewBox:"0 0 700 560",role:"img","aria-label":`Lithological depth log for ${record.id}`,style:"display:block;width:100%;max-width:700px"});
+    const py=d=>25+d/depth*480;
+    svg.append(svgElement("rect",{x:100,y:25,width:90,height:480,fill:"#f2f6f8",stroke:"#839ba4"}));
+    for(let i=0;i<=5;i++){
+      const d=depth*i/5;
+      svg.append(svgElement("text",{x:90,y:py(d)+4,"text-anchor":"end","font-size":13},d.toFixed(1)));
+      svg.append(svgElement("line",{x1:95,x2:100,y1:py(d),y2:py(d),stroke:"#193644"}));
+    }
+    record.intervals.forEach(interval=>{
+      const rect=svgElement("rect",{x:100,y:py(interval.top_depth_m),width:90,height:py(interval.bottom_depth_m)-py(interval.top_depth_m),fill:boreColour(interval.lithology),stroke:"#50656b","stroke-width":.3});
+      rect.append(svgElement("title",{},`${interval.top_depth_m.toFixed(2)}-${interval.bottom_depth_m.toFixed(2)} m: ${interval.lithology||"unclassified"}`));
+      svg.append(rect);
+    });
+    svg.append(svgElement("text",{x:205,y:40,"font-size":14},record.id));
+    svg.append(svgElement("text",{x:205,y:65,"font-size":13},"Observed lithology; gaps remain blank"));
+    svg.append(svgElement("text",{x:145,y:540,"text-anchor":"middle","font-size":13},"Depth (m below borehole reference level)"));
+    $("bore-log").append(svg);
+    legend($("bore-log"),[["Sand","#efc451"],["Clay","#6fa76a"],["Loam","#b4b578"],["Peat","#8a593b"],["Gravel","#d17678"],["Other / unclassified","#b9c3c8"]]);
+    $("bore-log").append(text("p","Colours use the final soil-name term only; original BRO descriptions and classification fields are retained below. No GeoTOP class conversion is applied.","muted"));
+  }
+  table("bore-intervals",["Top depth (m)","Bottom depth (m)","Top (m NAP)","Bottom (m NAP)","Original lithology","BRO field"],
+    record.intervals.map(i=>[i.top_depth_m.toFixed(2),i.bottom_depth_m.toFixed(2),
+      i.top_nap_m===null?"Unavailable":i.top_nap_m.toFixed(2),i.bottom_nap_m===null?"Unavailable":i.bottom_nap_m.toFixed(2),i.lithology||"Unclassified",i.classification_field]));
+}
+function renderBores() {
+  const data=boreReport;$("bore-results").hidden=false;
+  boreMarkers.clearLayers();$("bore-select").replaceChildren();$("bore-sources").replaceChildren();
+  const failures=data.sources.filter(s=>s.status!=="ok");
+  const locations=data.locations||data.boreholes;
+  const nearLine=data.line_valid?locations.filter(record=>record.offset_m!==null&&record.offset_m<=data.buffer_m).length:0;
+  const lineSummary=data.line_valid?`${nearLine} within ${data.buffer_m} m of the selected line`:"draw a valid line to identify nearby locations";
+  const note=failures.length?"Some BRO location searches failed; see source details.":"Search completed.";
+  $("bore-results").hidden=data.boreholes.length===0;
+  $("bore-status").textContent=`${data.boreholes.length} lithology logs loaded; ${nearLine} of ${locations.length} visible locations are within the line buffer. ${note}`;
+  $("bore-status").className=failures.length?"warning":"";
+  $("map-bore-status").textContent=`${locations.length} BRO locations in the visible map extent; ${lineSummary}. ${data.boreholes.length} lithology logs loaded. ${note} Records under review are included.`;
+  $("map-bore-status").className=failures.length?"warning":"muted";
+  $("fit-bores").disabled=locations.length===0;
+  data.boreholes.forEach((record,index)=>{
+    const option=document.createElement("option");option.value=String(index);
+    option.textContent=`${record.id} (${record.object_type})${reviewLabel(record)} / ${(record.distance_m/1000).toFixed(2)} km / offset ${record.offset_m.toFixed(0)} m`;
+    $("bore-select").append(option);
+  });
+  locations.forEach(record=>{
+    const index=data.boreholes.findIndex(b=>b.id===record.id&&b.object_type===record.object_type);
+    const loaded=index>=0?data.boreholes[index]:null;
+    const hasLineDistance=record.offset_m!==null&&Number.isFinite(record.offset_m);
+    const eligible=data.line_valid&&hasLineDistance&&record.offset_m<=data.buffer_m;
+    const colour=boreholeColours[record.object_type];
+    const lineDistance=hasLineDistance?`${record.offset_m.toFixed(0)} m off-line`:"draw a line to enable lithology";
+    const tooltip=text("span",`${record.id} / ${record.object_type}${reviewLabel(record)} / ${lineDistance}`);
+    const popup=document.createElement("div");
+    popup.append(text("strong",record.id),text("p",`${record.object_type} | ${lineDistance}`),
+      text("p",`${loaded?loaded.intervals.length+" lithological intervals":"Log not yet downloaded"} | RD ${record.x_rd.toFixed(0)}, ${record.y_rd.toFixed(0)}`));
+    if(record.retrieved_at)popup.append(text("p",`Location ${record.from_cache?"reused from disk cache":"retrieved"}: ${record.retrieved_at}. Kept until the borehole/geology cache is refreshed.`,"muted"));
+    if(record.under_review===true)popup.append(text("p","In onderzoek: data under investigation.","warning"));
+    const open=text("button",loaded?"View lithology log":eligible?"Load lithology log":data.line_valid?"Outside selected-line buffer":"Draw a valid line first");
+    open.disabled=!loaded&&!eligible;
+    open.onclick=async()=>{
+      if(busy){setStatus("Wait for the current transect query to finish.",true);return;}
+      if(loaded){selectBore(index);$("bore-results").scrollIntoView({behavior:"smooth",block:"start"});return;}
+      setBusy(true);open.disabled=true;
+      try{
+        const result=await requestData("/api/borehole",{
+          coordinates:data.coordinates_wgs84,top:Number($("top").value),bottom:Number($("bottom").value),buffer_m:data.buffer_m,id:record.id,object_type:record.object_type},
+          progress=>setStatus(`Loading ${record.id} in the background (${progress})...`));
+        boreReport.boreholes.push(result.borehole);renderBores();selectBore(boreReport.boreholes.length-1);
+        $("bore-results").scrollIntoView({behavior:"smooth",block:"start"});
+        setStatus(`Loaded ${record.id}.`);
+      }catch(error){setStatus(`Could not load ${record.id}: ${error.message}`,true);open.disabled=false;}
+      finally{setBusy(false);}
+    };
+    popup.append(open);
+    L.circleMarker([record.latitude,record.longitude],{renderer:boreRenderer,radius:5,color:record.under_review===true?"#b45309":"#fff",weight:1.5,fillColor:colour,fillOpacity:1,bubblingMouseEvents:false})
+      .bindTooltip(tooltip).bindPopup(popup).on("click",()=>{if(loaded)selectBore(index);}).addTo(boreMarkers);
+  });
+  $("bore-select").disabled=data.boreholes.length===0;
+  const details=document.createElement("details");details.open=data.status!=="ok";
+  details.append(text("summary","BRO source status, selection limits and depth conventions"));
+  details.append(text("p",`${data.source} | ${data.created} | RD bbox: ${data.bbox.join(", ")} | ${data.crs}`));
+  data.sources.forEach(source=>{
+    details.append(text("h3",`${source.object_type}: ${source.status}; ${source.matched_ids===null?"unknown":source.matched_ids} visible locations, ${source.corridor_count??"unknown"} within line buffer`));
+    if(source.error)details.append(text("p",source.error,"error"));
+    source.failures.forEach(f=>details.append(text("p",`${f.id}: ${f.error}`,"error")));
+    source.warnings.forEach(w=>details.append(text("p",w,"warning")));
+  });
+  data.warnings.forEach(w=>details.append(text("p",w,"muted")));
+  $("bore-sources").append(details);renderBoreLog();renderCombined();
+}
+$("bore-select").onchange=renderBoreLog;
+function queueLocations() {
+  locationRefreshPending=true;locationGeneration++;locationQueuedAt=Date.now();tickLocationWaiting();
+  clearTimeout(locationTimer);locationTimer=setTimeout(loadLocations,250);
+}
+async function loadLocations() {
+  if(!map)return;
+  if(locationsLoading){locationRefreshPending=true;return;}
+  locationsLoading=true;locationRefreshPending=false;
+  syncControls();
+  const generation=locationGeneration;
+  locationActiveGeneration=generation;
+  const bounds=map.getBounds();
+  const payload={
+    bounds:{west:bounds.getWest(),south:bounds.getSouth(),east:bounds.getEast(),north:bounds.getNorth()},
+    buffer_m:Number($("bore-buffer").value),
+  };
+  if(coordinates.length>=2&&coordinates.length<=MAX_LINE_VERTICES)
+    payload.coordinates=coordinates.map(([lat,lon])=>[lon,lat]);
+  $("map-bore-status").textContent="Searching for BRO locations across the visible map extent...";
+  $("map-bore-status").className="muted";
+  $("map-head-status").textContent="Checking recent groundwater dossier coverage across the visible map extent...";
+  $("map-head-status").className="muted";
+  try {
+    const extentKey=JSON.stringify(payload.bounds);
+    for(const [source,statusId] of [["boreholes","map-bore-status"],["heads","map-head-status"]])
+      if(!sourceOn(source)){$(statusId).textContent=`${source==="boreholes"?"BRO borehole":"Groundwater head"} locations are switched off in config.toml.`;$(statusId).className="muted";}
+    await Promise.all([["/api/locations","map-bore-status"],["/api/head-locations","map-head-status"]]
+      .filter(([endpoint])=>sourceOn(endpoint==="/api/locations"?"boreholes":"heads")).map(async([endpoint,statusId])=>{
+      if(endpoint==="/api/head-locations"&&headLocations&&headLocationBoundsKey===extentKey){renderHeadLocations();return;}
+      if(generation!==locationGeneration)return;
+      try{
+        const data=await requestData(endpoint,payload,
+          progress=>{if(generation===locationGeneration)$(statusId).textContent=`Loading locations in the background (${progress}). You can use the map now.`;},
+          ()=>generation===locationGeneration);
+        if(generation!==locationGeneration)return;
+        if(endpoint==="/api/locations"){
+          const loaded=boreReport?.boreholes||[];
+          boreReport={...data,boreholes:loaded};renderBores();
+        }else {headLocations=data;headLocationBoundsKey=data.status==="ok"?extentKey:"";renderHeadLocations();}
+      }catch(error){
+        if(generation===locationGeneration){
+          $(statusId).textContent=`Location search failed: ${error.message}`;$(statusId).className="error";
+        }
+      }
+    }));
+  } finally {
+    locationsLoading=false;
+    if(generation===locationGeneration)locationQueuedAt=null;
+    syncControls();
+    if(locationRefreshPending){clearTimeout(locationTimer);locationTimer=setTimeout(loadLocations,0);}
+  }
+}
+$("load-bores").onclick=()=>{headLocationBoundsKey="";queueLocations();};
+function downloadJSON(data,filename) {
+  if(!data)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");link.href=url;link.download=filename;link.click();URL.revokeObjectURL(url);
+}
+$("download-bores").onclick=()=>downloadJSON(boreReport,"borelogs.json");
+function renderReport() {
+  $("results").hidden=false;
+  $("metadata").textContent=`A to B: ${(report.length_m/1000).toFixed(2)} km | ${report.distance.length} samples | ${report.bottom} to ${report.top} m NAP | ${report.created}`;
+  const interpretation=$("interpretation");interpretation.replaceChildren();
+  interpretation.append(text("p",report.observations,"warning"));
+  for(const key of ["geotop","regis"]){
+    interpretation.append(text("h3",key==="geotop"?"Shallow stratigraphy and lithology (GeoTOP)":"Hydrogeological units (REGIS II)"));
+    const data=report[key];
+    if(data.status==="ok") data.summary.forEach(p=>interpretation.append(text("p",p)));
+    else interpretation.append(text("p",`Unavailable: ${data.error}`,"error"));
+  }
+  const deposition=report.deposition;
+  if(deposition?.status==="unavailable"){
+    interpretation.append(text("h3","Depositional age and environment"),text("p",deposition.message,"muted"));
+  }else if(deposition?.units.length){
+    interpretation.append(text("h3","Depositional age and environment"));
+    deposition.units.forEach(unit=>{
+      interpretation.append(text("p",`${unit.name} (${unit.model_units.join(", ")}): ${unit.age}. Depositional environment: ${unit.environment}`));
+      const sourceLine=text("p","","muted");
+      if(unit.url){const link=document.createElement("a");link.href=unit.url;link.target="_blank";link.rel="noopener";link.textContent="DINOloket source";sourceLine.append(link);}
+      else sourceLine.append(document.createTextNode("No DINOloket source page resolved for this unit."));
+      if(unit.previous_names)sourceLine.append(document.createTextNode(` | Previous name(s): ${unit.previous_names}`));
+      interpretation.append(sourceLine);
+    });
+    interpretation.append(text("p",`${deposition.source} Retrieved ${deposition.retrieved_at}.`,"muted"),text("p",deposition.limitations,"warning"));
+  }
+  interpretation.append(text("p","Thicknesses are medians and ranges at positions where a unit is present, clipped to this elevation window. They are not total formation thicknesses. GeoTOP and REGIS may disagree at contacts. No borehole verification has been performed.","muted"));
+  renderGeotop();renderRegis();renderCombined();
+  renderCoverHydraulics(report.geotop.cover_resistance);
+}
+$("mode").onchange=()=>{
+  renderCombined();
+  if($("mode").value==="salinity"&&!salinityReport&&!busy&&coordinates.length>=2)loadSalinityOnly();
+  if($("mode").value==="lhm"&&!lhmReport&&!busy&&coordinates.length>=2)loadLhmOnly();
+};
+async function loadGeology(isCurrent=()=>true) {
+  const data=await requestData("/api/section",
+    {coordinates:coordinates.map(([lat,lon])=>[lon,lat]),top:Number($("top").value),bottom:Number($("bottom").value)},
+    progress=>setStatus(`Loading model cells in the background (${progress})...`),isCurrent);
+  report=data;renderReport();
+  return data;
+}
+function loadGeologyOnce() {
+  if(!geologyPromise){
+    geologyFailed=false;
+    const generation=autoLoadGeneration;
+    geologyPromise=loadGeology(()=>generation===autoLoadGeneration)
+      .catch(error=>{if(error?.name!=="AbortError")geologyFailed=true;throw error;})
+      .finally(()=>{geologyPromise=null;queueAutoLoad();});
+  }
+  return geologyPromise;
+}
+function boreholeKey(record) {return `${record.object_type}:${record.id}`;}
+async function loadNextBoreholeAuto() {
+  const generation=autoLoadGeneration;
+  const pending=boreReport?.line_valid?boreReport.locations.find(record=>
+    record.offset_m!==null&&record.offset_m<=boreReport.buffer_m
+    &&!boreholeAutoFailedIds.has(boreholeKey(record))
+    &&!boreReport.boreholes.some(b=>b.id===record.id&&b.object_type===record.object_type)):null;
+  if(!pending)return null;
+  try{
+    const result=await requestData("/api/borehole",{
+      coordinates:boreReport.coordinates_wgs84,top:Number($("top").value),bottom:Number($("bottom").value),
+      buffer_m:boreReport.buffer_m,id:pending.id,object_type:pending.object_type},
+      ()=>{},()=>generation===autoLoadGeneration);
+    if(generation===autoLoadGeneration){boreReport.boreholes.push(result.borehole);renderBores();}
+  }catch(error){if(error?.name!=="AbortError")boreholeAutoFailedIds.add(boreholeKey(pending));}
+  return pending;
+}
+function loadBoreholesAutoOnce() {
+  if(!boreholeAutoPromise)boreholeAutoPromise=loadNextBoreholeAuto().finally(()=>{boreholeAutoPromise=null;queueAutoLoad();});
+  return boreholeAutoPromise;
+}
+// Progressively loads whatever a drawn line still needs: geology, salinity and the LHM model
+// together first, then (one at a time) individual borehole logs within the line buffer and
+// head measurements. Coring/head locations load independently via queueLocations.
+// Runs only when nothing else (an explicit button action) currently has exclusive control.
+function queueAutoLoad() {
+  if(!sectionData())renderSectionPlaceholder();
+  clearTimeout(autoLoadTimer);
+  autoLoadTimer=setTimeout(()=>autoLoadNext(autoLoadGeneration),250);
+}
+let autoLoadRunning=false;
+async function autoLoadNext(generation) {
+  if(generation!==autoLoadGeneration||coordinates.length<2||busy)return;
+  // The three local models (geology, salinity, LHM) start together and immediately - they run
+  // in parallel on the server and never wait for map location searches. Each *Once loader
+  // de-duplicates against its own in-flight request and re-queues this function when done.
+  // Heads start together with the models: they run on their own server worker, and from the
+  // disk cache they take a fraction of a second (medians only, no measurement series).
+  if(sourceOn("heads")&&!headReport&&!headsFailed&&!headsPromise)loadHeadsOnce().catch(()=>{});
+  const models=[];
+  if(geologyOn()&&!report&&!geologyFailed)models.push(loadGeologyOnce());
+  if(sourceOn("salinity")&&!salinityReport&&!salinityFailed)models.push(loadSalinityOnce());
+  if(sourceOn("lhm")&&!lhmReport&&!lhmFailed)models.push(loadLhmOnce());
+  if(models.length){Promise.allSettled(models);return;}
+  // Borelogs follow once every model has settled, one at a time.
+  if(autoLoadRunning)return;
+  autoLoadRunning=true;
+  try{
+    if(sourceOn("boreholes")&&boreReport?.line_valid){
+      const stillPending=boreReport.locations.some(record=>record.offset_m!==null&&record.offset_m<=boreReport.buffer_m
+        &&!boreholeAutoFailedIds.has(boreholeKey(record))
+        &&!boreReport.boreholes.some(b=>b.id===record.id&&b.object_type===record.object_type));
+      if(stillPending){await loadBoreholesAutoOnce();return;}
+    }else if(locationsLoading){
+      return;
+    }
+  }finally{autoLoadRunning=false;}
+}
+function applySourceSwitches() {
+  const hide=(ids,source)=>{if(!sourceOn(source))for(const id of ids)if($(id))$(id).hidden=true;};
+  hide(["load-bores"],"boreholes");hide(["load-heads","refresh-head-cache"],"heads");
+  hide(["load-salinity"],"salinity");hide(["load-lhm","refresh-lhm-cache"],"lhm");hide(["load-nomenclator"],"nomenclator");
+  const mode=$("mode");
+  const off=new Set([...(!sourceOn("salinity")?["salinity"]:[]),...(!sourceOn("lhm")?["lhm"]:[]),
+    ...(!geologyOn()?["lithology","stratigraphy"]:[])]);
+  for(const option of [...(mode.options||[])])if(off.has(option.value))option.remove();
+  if(off.has(mode.value)&&mode.options?.length)mode.value=mode.options[0].value;
+}
+$("analyze").onclick=async()=>{
+  setStatus("Loading model cells along your line. Please wait...");
+  $("results").hidden=true;report=null;geologyFailed=false;renderCombined();
+  const failures=[];
+  await Promise.all([(async()=>{if(!geologyOn())return;try{
+    const data=await loadGeologyOnce();
+    failures.push(...["geotop","regis"].filter(k=>!["ok","disabled"].includes(data[k].status)));
+  }catch(error){if(error?.name!=="AbortError")failures.push(`models (${error.message})`);}})(),(async()=>{if(!sourceOn("lhm"))return;try{
+    const data=await loadLhmOnce();if(data.status!=="ok")failures.push("LHM model (unavailable)");
+  }catch(error){if(error?.name!=="AbortError")failures.push(`LHM model (${error.message})`);}})(),(async()=>{if(!sourceOn("salinity"))return;try{
+    const data=await loadSalinityOnce();if(data.status!=="ok")failures.push("NHI salinity (incomplete or unavailable)");
+  }catch(error){if(error?.name!=="AbortError")failures.push(`salinity (${error.message})`);}})()]);
+  // Measurements (heads, then borelogs) follow automatically once the models are in.
+  setStatus(failures.length?`Models loaded with source issues: ${failures.join(", ")}. See source details.`:"Geology, salinity and LHM model loaded; heads and borelogs follow in the background.",failures.length>0);
+};
+$("download").onclick=()=>{
+  downloadJSON(report,"geology-section.json");
+};
+(()=>{
+  try{
+    if(typeof L==="undefined")throw new Error("Leaflet could not load. Check internet access to unpkg.com and reload.");
+    map=L.map("map",{doubleClickZoom:false}).setView(JSON.parse($("map").dataset.center),Number($("map").dataset.zoom)||13);
+    const baseLayers=Object.fromEntries(Object.keys(BASEMAPS).map(name=>[name,basemapLayer(name)
+      .on("tileerror",()=>setStatus("Basemap tiles could not load. Check internet access; the line tool still works.",true))]));
+    baseLayers[currentBasemap].addTo(map);
+    // The profile-location map follows the basemap chosen here.
+    map.on("baselayerchange",event=>{currentBasemap=event.name;syncMiniBasemap();});
+    drawn=L.polyline([],{color:"#087c89",weight:4}).addTo(map);markers=L.layerGroup().addTo(map);
+    boreMarkers=L.layerGroup();headMarkers=L.layerGroup();salinityMarkers=L.layerGroup();
+    const overlays={};
+    if(sourceOn("boreholes"))overlays["BRO borehole locations"]=boreMarkers;
+    if(sourceOn("heads"))overlays["Groundwater heads (2000-present)"]=headMarkers;
+    if(sourceOn("salinity"))overlays["Salinity measurement locations"]=salinityMarkers;
+    L.control.layers(baseLayers,overlays,{collapsed:false}).addTo(map);
+    applySourceSwitches();
+    map.on("overlayadd",event=>{
+      if(event.layer===salinityMarkers){$("reload-salinity-locations").disabled=false;queueSalinityLocations();}
+    });
+    map.on("overlayremove",event=>{
+      if(event.layer===salinityMarkers){
+        salinityLocationGeneration++;salinityRefreshPending=false;clearTimeout(salinityLocationTimer);
+        $("reload-salinity-locations").disabled=true;
+        $("map-salinity-status").textContent="Salinity measurement locations are hidden. Enable the map layer to show them.";
+        $("map-salinity-status").className="muted";
+      }
+    });
+    map.on("click",event=>{
+      if(busy)return;
+      const point=[event.latlng.lat,event.latlng.lng];
+      // A finished line is kept: a stray click must not discard it and its section. Only
+      // Clear line (or Undo, which reopens it) changes it. While drawing, clicks add vertices,
+      // whatever has loaded meanwhile.
+      if(lineFinished){
+        $("line-info").textContent=`${lineInfoText()} (map clicks are ignored)`;
+        return;
+      }
+      // The two clicks of a double-click land on the same spot: add that vertex only once.
+      const last=coordinates.at(-1);
+      if(last&&map.distance(last,point)<0.5)return;
+      coordinates=[...coordinates,point];
+      updateLine();
+    });
+    // Double-click finishes the line (the map's double-click zoom is disabled).
+    map.on("dblclick",()=>finishLine());
+    map.on("moveend",queueLocations);
+    // The map status messages are folded away; flag warnings/errors in the folded heading.
+    const mapStatusIds=["map-bore-status","map-head-status","map-salinity-status"];
+    const flagMapStatus=()=>{
+      const issue=mapStatusIds.some(id=>["warning","error"].includes($(id).className));
+      $("map-status-summary").textContent=`Map data status and sources${issue?" — ⚠ check for issues":""}`;
+      $("map-status-summary").style.color=issue?"#b45309":"";
+    };
+    if(typeof MutationObserver!=="undefined"){
+      const observer=new MutationObserver(flagMapStatus);
+      for(const id of mapStatusIds)observer.observe($(id),{attributes:true,attributeFilter:["class"]});
+    }
+    map.on("moveend",()=>queueSalinityLocations());
+    setBusy(false);
+    queueLocations();
+  }catch(error){setStatus(error.message,true);for(const id of ["undo","clear","example","analyze","load-bores","load-heads","load-salinity","load-lhm","refresh-head-cache","refresh-geology-cache","refresh-lhm-cache","load-nomenclator"])$(id).disabled=true;}
+})();
+</script>
+</body>
+</html>

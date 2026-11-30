@@ -1,0 +1,59 @@
+# Hydrogeology explorer settings.
+#
+# Copy this file to config.toml (same folder) and adjust it to your machine. config.toml is not
+# committed, so everyone keeps their own paths. Alternatively point the environment variable
+# HYDROGEOLOGY_EXPLORER_CONFIG at a config file elsewhere.
+#
+# Every setting is optional. Without a path, a source falls back where it can (GeoTOP and REGIS
+# are then read online via OPeNDAP, which is slower) or reports that it is not configured
+# (NHI salinity, LHM). Paths may be absolute or relative to this file. Use single quotes for
+# Windows paths, so backslashes need no escaping.
+
+[paths]
+# GeoTOP voxel model (NetCDF, national). Optional: read online when missing.
+geotop = 'C:\data\GEOTOP\geotop.nc'
+# Optional re-tiled copy for faster reads; make it with: pixi run retile-geology geotop
+geotop_tiled = 'C:\data\GEOTOP\geotop_tiled.nc'
+
+# REGIS II hydrogeological model (NetCDF, national). Optional: read online when missing.
+regis = 'C:\data\REGIS\REGIS.nc'
+regis_tiled = 'C:\data\REGIS\REGIS_tiled.nc'
+
+# GeoTOP hydraulic conductivity tables, needed for the Holocene cover resistance:
+# TNO report 2025 R10421, appendix B, and the older GeoTOP k-value table.
+geotop_k_table = 'C:\data\GEOTOP\TNO_2025_R10421_bijlage_B_Kh_Kv_volledig_gecontroleerd.csv'
+geotop_k_table_legacy = 'C:\data\GEOTOP\GeoTOP_k_values_2.0.csv'
+
+# NHI fresh-salt: interpolated 3D chloride (NetCDF) and the measurement locations/values (GeoPackage).
+chloride_3d = 'C:\data\NHIzoetzout\3dchloride_for_crosssections.nc'
+salinity_measurements = 'C:\data\NHIzoetzout\xyzv_metingentotaal.gpkg'
+
+# LHM fresh-salt model (LHM4.1-ZZ). The explorer reads the converted zarr store; make it with
+#   pixi run convert-lhm --lhm-dir <run folder with head_zh, conc_zh, ...>
+lhm_zarr = 'C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr'
+# Layer top/bottom elevations (only needed when the zarr store does not include them).
+lhm_topbot = 'C:\data\NHIzoetzout\LHMzz\top_bot.nc'
+# The original IDF run folder (only needed to convert, or without a zarr store).
+# lhm_dir = 'P:\data\model-runs\LHMzz-41_runs\LHM4.1-ZZ_V35kpslr_tr'
+
+# Where downloads and computed sections are cached (default: .cache in the repository).
+# cache_dir = 'D:\cache\hydrogeology-explorer'
+
+[sources]
+# Switch data sources on (true) or off (false). Switched-off sources are not requested and
+# disappear from the page (map layers, section views, load buttons).
+geotop = true        # GeoTOP lithology/stratigraphy and Holocene cover resistance
+regis = true         # REGIS II layers, transmissivity and resistance
+boreholes = true     # BRO borehole locations and lithology logs (internet)
+heads = true         # BRO groundwater heads 2000-present (internet)
+salinity = true      # NHI 3D chloride and salinity measurements (local files)
+lhm = true           # LHM fresh-salt model (local zarr store)
+nomenclator = true   # DINOloket stratigraphic nomenclator: age and depositional environment (internet)
+
+[map]
+# Where the map opens: RD New coordinates (m) and Leaflet zoom level (5-19).
+center_rd = [92841, 475148]
+zoom = 13
+
+[server]
+port = 8765

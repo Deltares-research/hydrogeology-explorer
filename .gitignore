@@ -1,0 +1,11 @@
+# Personal settings (copy config.example.toml)
+config.toml
+# Download and section caches
+.cache/
+# Environments and tooling
+.pixi/
+node_modules/
+__pycache__/
+*.pyc
+.vscode/
+.idea/

@@ -1,0 +1,40 @@
+[workspace]
+name = "hydrogeology-explorer"
+description = "Local web app: draw a line on a map, see the hydrogeology along it (GeoTOP, REGIS II, BRO boreholes and heads, NHI chloride, LHM fresh-salt model)."
+authors = ["Joost Delsman"]
+channels = ["conda-forge"]
+platforms = ["win-64", "linux-64"]
+version = "0.1.0"
+
+[dependencies]
+python = "3.13.*"
+geost = ">=0.5.1,<0.6"
+imod = ">=1.0.0.post1,<2"
+xarray = ">=2026.1"
+zarr = ">=3.1"
+numcodecs = ">=0.16"
+dask = ">=2026.1"
+netcdf4 = ">=1.7"
+pydap = ">=3.5"
+numpy = ">=2.3"
+pandas = ">=3.0"
+geopandas = ">=1.1"
+pyogrio = ">=0.12"
+shapely = ">=2.1"
+pyproj = ">=3.7"
+requests = ">=2.32"
+lxml = ">=6"
+beautifulsoup4 = ">=4.13"
+scikit-image = ">=0.26"
+# Only for the JavaScript page tests (pixi run test-viewer).
+nodejs = ">=22"
+
+[pypi-dependencies]
+hydropandas = ">=0.20.2,<0.21"
+
+[tasks]
+start = { cmd = "python webapp.py", cwd = "explorer", description = "Start the explorer server (then open http://127.0.0.1:8765)" }
+test = { cmd = "python -m unittest discover -p 'test_*.py'", cwd = "explorer", description = "Python tests (offline)" }
+test-viewer = { cmd = "node test_viewer.cjs", cwd = "explorer", description = "Page (JavaScript) tests" }
+convert-lhm = { cmd = "python convert_lhm_to_zarr.py", cwd = "explorer", description = "Convert LHM fresh-salt IDF output to the zarr store the explorer reads" }
+retile-geology = { cmd = "python retile_geology_netcdf.py", cwd = "explorer", description = "Write faster, re-tiled copies of GeoTOP/REGIS" }
