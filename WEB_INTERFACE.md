@@ -37,12 +37,22 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
 ## Use
 
 1. Click the map to add two or more vertices, from A to B. Undo or clear to redraw.
-   Once a cross-section has loaded for the current line, the next map click
-   starts a brand-new line at that point instead of adding a further vertex;
-   while a line is still being drawn (nothing has loaded for it yet), clicks
-   keep adding vertices as usual, up to 500.
-   The example button draws a line around the current map centre, initially
-   RD 92841, 475148.
+   Clicks keep adding vertices (up to 500) until you **double-click** to finish
+   the line; the section already loads and updates while you draw. After a
+   finished line, the next map click starts a brand-new line at that point.
+   Whether data has loaded does not matter: a fast (cached) load between two
+   clicks no longer resets a line that is still being drawn. The line info
+   below the map says whether the line is still being drawn or finished.
+   The example button draws a finished line around the current map centre,
+   initially RD 92841, 475148.
+   The map layer control offers three basemaps: **OpenStreetMap** (default),
+   **Aerial photo (PDOK, current)** (the national high-resolution orthophoto,
+   `Actueel_orthoHR`) and **Satellite (Esri World Imagery)**. The
+   **Profile location** map beside the section uses the same basemap.
+   The manual **Reload/Load/Refresh cache** buttons are folded into a collapsed
+   **Manual loading and caches** section under the analysis controls, since
+   everything loads automatically; open it to force a reload, clear a disk
+   cache or load the DINOloket reference (which is never fetched automatically).
 2. Select the elevation window in **metres NAP, positive upward**, not depth
    below ground. Defaults are +20 to -150 m NAP.
 3. BRO borehole locations and groundwater well locations are searched for the
@@ -87,6 +97,13 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
    so right-button dragging is uninterrupted. **Reset section view** restores the full extent.
    Distance/elevation ticks update with the zoom; source cells are clipped to
    the visible plot, without resampling data or changing the interpretation.
+   Every section mode (lithology, stratigraphy, salinity, LHM) draws on exactly
+   the same frame and distance/elevation axes, and the page layout keeps the
+   chart in the same place and at the same size when switching modes (the
+   salinity and LHM option rows share one fixed-height slot; the scrollbar
+   width is always reserved; all explanatory text sits below the chart, and the
+   only line directly above it is the one-line position readout), so a position
+   (x, z) lines up precisely between modes. Cell edges still differ where the models differ in resolution.
    The **Hydrogeological cross-section** card is always shown: before any
    section data has arrived it holds an empty frame of the same size, saying
    "Draw a line on the map..." or "Loading the cross-section...", so the page
@@ -247,15 +264,16 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
     **Show streamlines**. Where BRO heads are also loaded, every loaded
     screen is drawn as a blue bar, exactly as in the lithology/stratigraphy
     section - including wells with several screens at different depths.
-    Additionally, a triangle at each screen compares its median head with the
-    nearest LHM layer's head at that position, where a model layer with a
-    head value exists at that depth/position; its fill colour encodes the
-    signed difference on a diverging scale (red = LHM higher than observed,
-    blue = LHM lower, white ~ no difference), scaled to the largest
-    difference in the current section, with a separate legend row; the
-    comparison table lists the exact difference per well/filter. A screen
-    without a triangle has no matching LHM layer/head value there, not a
-    missing screen. REGIS aquitard and complex/unclassified
+    Each screen with a median head gets the same glyph as in the lithology
+    section: a circle at the screen midpoint and a dashed line to a diamond at
+    the BRO median head. Here the circle's fill is the difference between the
+    nearest LHM layer's head at that position and the BRO median (labelled
+    Δ), on a diverging scale (red = LHM higher than observed, blue = LHM
+    lower, white ~ no difference), scaled to the largest difference in the
+    current section, with a separate legend row; the comparison table lists
+    the exact difference per well/filter. A grey circle (labelled with the
+    median h) means no LHM layer/head value exists at that screen's depth or
+    position, not a missing screen. REGIS aquitard and complex/unclassified
     layers, from the loaded geology section, are shaded as a light overlay on
     top of the LHM values (without blocking their tooltips), with a
     corresponding legend entry; aquifers are not shaded.
@@ -433,7 +451,8 @@ POST endpoints.
 
 ### Questions about visible data
 
-The **Ask about the visible data** panel provides a question draft field.
+The **Ask about the visible data** panel is currently hidden from the page (it is still
+in the HTML, with `hidden`). When shown, it provides a question draft field.
 AI-backed answering is deliberately **unavailable until an approved service
 is configured**: **Ask AI (not configured)** is disabled, no chat endpoint is
 called, and questions/data are not transmitted. The draft is browser-only
@@ -895,7 +914,8 @@ An existing but unreadable/incompatible file produces an explicit error rather
 than silently switching models. Source failures are logged and displayed; the
 other model remains usable. No fabricated or demonstration geology is substituted.
 
-The basemap (OpenStreetMap) and Leaflet assets (unpkg.com) need internet, even
+The basemaps (OpenStreetMap, PDOK aerial photography, Esri World Imagery) and
+Leaflet assets (unpkg.com) need internet, even
 when model files are local. Those services receive normal asset/tile requests;
 public model and BRO services receive the requested selection area. No LLM service or
 API key is used. Drawn lines and interpretations are not uploaded to an AI service.

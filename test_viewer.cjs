@@ -124,6 +124,12 @@ async function main() {
   assert.match(html,/<button id="data-chat-send" disabled/,"Chat cannot send questions without an approved AI service.");
   assert.ok(html.includes("Questions cannot be sent and no data is transmitted."));
   assert.ok(html.includes("not raw measurement series"));
+  assert.match(html,/<section class="card" aria-labelledby="data-chat-title" hidden>/,"The AI chat card is hidden for now.");
+  const manualTools=html.split('<details id="manual-tools">')[1].split("</details>")[0];
+  for(const id of ["load-bores","refresh-geology-cache","load-nomenclator","load-heads","refresh-head-cache","load-salinity","load-lhm","refresh-lhm-cache"])
+    assert.ok(manualTools.includes(`id="${id}"`),`${id} must be folded into the collapsed Manual loading and caches section.`);
+  for(const url of ["tile.openstreetmap.org","service.pdok.nl/hwh/luchtfotorgb","World_Imagery/MapServer"])
+    assert.ok(html.includes(url),`Basemap ${url} must be offered in the map layer control.`);
   const mapLegend=html.split('aria-label="Observation map legend"')[1].split("</div>")[0];
   for(const label of ["Salinity analysis site (ANA)","Salinity geophysical site","Salinity analysis + geophysics"])
     assert.ok(mapLegend.includes(label),"Salinity symbols must appear in the visible legend directly below the map.");
@@ -309,14 +315,23 @@ async function main() {
   assert.equal(screensGroup.children.length,2,
     "Every loaded screen must be drawn, including one with no matching LHM layer at this position.");
   const comparisonGroup=lhmSvg.children.find(node=>node.attributes?.["data-source"]==="lhm-head-comparison");
-  assert.equal(comparisonGroup.children.length,1,"One BRO filter falls within the loaded LHM section.");
-  assert.ok(comparisonGroup.children[0].children[0].textContent.includes("BRO median head 1.50")
-    &&comparisonGroup.children[0].children[0].textContent.includes("LHM layer 1 head 1.20"));
-  assert.ok(comparisonGroup.children[0].children[0].textContent.includes("LHM lower"),
+  assert.equal(comparisonGroup.children.length,2,
+    "Every screen with a median head gets the same circle/diamond glyph as in the lithology section.");
+  const [comparedGlyph,uncomparedGlyph]=comparisonGroup.children;
+  assert.ok(comparedGlyph.children[0].textContent.includes("BRO median head 1.50")
+    &&comparedGlyph.children[0].textContent.includes("LHM layer 1 head 1.20"));
+  assert.ok(comparedGlyph.children[0].textContent.includes("LHM lower"),
     "LHM head (1.20) below the BRO median (1.50) must be reported as lower.");
-  const triangle=comparisonGroup.children[0].children[1];
-  assert.ok(triangle.attributes.fill.startsWith("hsl(216"),
-    "A lower LHM head than BRO must colour the triangle on the blue side of the diverging scale.");
+  const comparedCircle=comparedGlyph.children.find(node=>node.attributes?.cy!==undefined);
+  assert.ok(comparedCircle.attributes.fill.startsWith("hsl(216"),
+    "A lower LHM head than BRO must colour the screen's circle on the blue side of the diverging scale.");
+  assert.ok(comparedGlyph.children.some(node=>node.attributes?.d?.includes("l5 5 -5 5 -5 -5Z")),
+    "The BRO median head is shown as a diamond, as in the lithology section.");
+  assert.ok(comparedGlyph.children.some(node=>node.textContent==="Δ=-0.30 m"),"The label shows the LHM - BRO difference.");
+  const uncomparedCircle=uncomparedGlyph.children.find(node=>node.attributes?.cy!==undefined);
+  assert.equal(uncomparedCircle.attributes.fill,"#cbd5e1",
+    "A screen with no LHM layer at its depth gets a grey circle (nothing to compare).");
+  assert.ok(uncomparedGlyph.children[0].textContent.includes("no LHM layer"));
   const diffLegend=element("combined-chart").children[2];
   assert.equal(diffLegend.children.length,3,"Head-difference legend must show low/neutral/high swatches.");
   assert.ok(diffLegend.children[0].children[1].includes("LHM lower"));
@@ -538,6 +553,36 @@ async function main() {
     "report={regis:regisOverlayFixture,distance:[0,500,1000],length_m:1000,coordinates_wgs84:lhmFixture.coordinates_wgs84,map_trace:[]};salinityReport=salinityFixture;lhmReport=lhmFixture;",
     context,
   );
+  // An (x, z) position must land on exactly the same chart coordinates in every section mode:
+  // identical viewBox, plot frame and distance/elevation axis ticks.
+  vm.runInContext("report={...report,top:20,bottom:-30,status:'ok'};",context);
+  const frameOf=mode=>{
+    element("mode").value=mode;element("mode").onchange();
+    const chart=element("combined-chart").children[0];
+    const ticks=chart.children.filter(node=>node.attributes?.y==="382"||node.attributes?.x==="62")
+      .map(node=>[node.attributes.x,node.attributes.y,node.textContent]);
+    return JSON.stringify({viewBox:chart.attributes.viewBox,ticks});
+  };
+  const lithologyFrame=frameOf("lithology");
+  assert.ok(JSON.parse(lithologyFrame).ticks.length>=10,"Precondition: axis ticks are found.");
+  for(const mode of ["stratigraphy","salinity","lhm"])
+    assert.equal(frameOf(mode),lithologyFrame,`The ${mode} section must use exactly the same axes as the lithology section.`);
+  const modeControls=html.split('<div class="mode-controls">')[1].split('<div class="controls">')[0];
+  assert.ok(modeControls.includes('id="salinity-controls"')&&modeControls.includes('id="lhm-controls"'),
+    "Salinity and LHM option rows must share one fixed-height slot so switching modes never moves the chart.");
+  assert.ok(html.includes("scrollbar-gutter: stable"),"The page must reserve the scrollbar width so the chart scale never changes.");
+  const modeRow=html.split('<div class="controls mode-row">')[1].split('<button id="section-in">')[0];
+  assert.ok(modeRow.indexOf('id="mode"')<modeRow.indexOf('class="mode-controls"'),
+    "The salinity/LHM options must sit in the same row, to the right of the Colour by dropdown.");
+  // Between the controls and the chart there is only the one-line position readout, so the chart
+  // never moves; all explanatory text sits below the chart.
+  const aboveChart=html.split('<button id="section-reset">')[1].split('<div class="section-layout">')[0];
+  assert.ok(aboveChart.includes('id="section-cursor"'),"The location indicator stays directly above the chart.");
+  assert.equal((aboveChart.match(/<p[ >]/g)||[]).length,1,"No text other than the location indicator may sit above the chart.");
+  assert.match(html,/\.section-cursor \{[^}]*white-space: nowrap[^}]*height: 1\.4em/,"The location indicator must keep a fixed one-line height.");
+  const belowChart=html.split('<div class="section-layout">')[1].split('id="salinity-results"')[0];
+  for(const text of ["Scroll over the section to zoom","REGIS II, GeoTOP and observed borelogs share","Salinity mode shows NHI chloride","LHM mode shows the LHM4.1-ZZ"])
+    assert.ok(belowChart.includes(text),`"${text}" must be below the cross-section.`);
   element("mode").value="salinity";element("mode").onchange();
   const salinityOverlaySvg=element("combined-chart").children[0];
   const salinityAquitardOverlay=salinityOverlaySvg.children.find(node=>node.attributes?.["data-source"]==="regis-aquitard-overlay");
@@ -870,19 +915,28 @@ async function main() {
   assert.equal(pipelineUrls().length,pipelineRequestCount,
     "Once every resource is loaded, the background pipeline must stay idle and not repeat requests.");
 
-  // Clicking the map starts a new line once a cross-section is loaded, instead of extending
-  // the currently-drawn line with another vertex.
+  // While drawing, clicks always add vertices, even when the section for the current vertices
+  // has already loaded (a fast cached load between clicks used to reset a multi-point line).
+  // A double-click finishes the line; the next click then starts a new one.
+  const line=()=>JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context));
   assert.equal(vm.runInContext("coordinates.length",context),2,
     "Precondition: a two-point line is already drawn and loaded.");
+  vm.runInContext("lineFinished=false;",context);
+  assert.ok(vm.runInContext("sectionData()",context),"Precondition: section data for the line is loaded.");
   vm.runInContext('map.fire("click",{latlng:{lat:52.30,lng:4.50}});',context);
-  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context)),[[52.30,4.50]],
-    "Clicking after a cross-section has loaded must start a fresh line, not add a third vertex.");
+  assert.equal(line().length,3,"A click while still drawing must add a vertex, even though the section has loaded.");
+  // The two clicks of a double-click land on the same spot: one vertex, then the line is finished.
+  vm.runInContext('map.fire("click",{latlng:{lat:52.30,lng:4.50}});map.fire("dblclick",{latlng:{lat:52.30,lng:4.50}});',context);
+  assert.equal(line().length,3,"A double-click must not add a duplicate vertex.");
+  assert.ok(element("line-info").textContent.includes("finished"),"The line info must say the line is finished.");
+  vm.runInContext("report=sectionFixture;",context);
+  vm.runInContext('map.fire("click",{latlng:{lat:52.31,lng:4.51}});',context);
+  assert.deepEqual(line(),[[52.31,4.51]],"After a finished line, a click must start a fresh line.");
   assert.equal(vm.runInContext("report",context),null,
     "Starting a new line must discard the previous section's loaded data.");
-  // Nothing has loaded yet for this fresh line, so a further click must still extend it.
   vm.runInContext('map.fire("click",{latlng:{lat:52.20,lng:4.40}});',context);
-  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(coordinates)",context)),[[52.30,4.50],[52.20,4.40]],
-    "Before anything has loaded for a new line, a second click must extend it, not reset it.");
+  assert.deepEqual(line(),[[52.31,4.51],[52.20,4.40]],"The new line keeps extending until it is finished.");
+  assert.ok(element("line-info").textContent.includes("double-click to finish"));
 
   // A heads download for a superseded line must not block the new line: the page cancels the
   // old server job and immediately requests heads for the current line.

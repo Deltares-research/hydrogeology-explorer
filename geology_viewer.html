@@ -9,6 +9,20 @@
     :root { color-scheme: light; font-family: system-ui, sans-serif; color: #193644; background: #edf3f4; }
     * { box-sizing: border-box; }
     body { margin: 0; }
+    /* Always reserve the scrollbar's width, so the page (and the section's scale) does not
+       change width when content height changes, e.g. when switching the section mode. */
+    html { overflow-y: scroll; scrollbar-gutter: stable; }
+    /* The salinity and LHM option rows share one slot of constant height (the taller of the two),
+       so switching the section mode never moves the chart: an inactive row is invisible but
+       keeps its space. */
+    /* Colour-by dropdown and the salinity/LHM options share one row, to the right of the dropdown. */
+    .mode-row { margin-top: 0; }
+    .mode-row label { margin: 0; }
+    .mode-controls { display: grid; flex: 1 1 0; min-width: 0; }
+    .mode-controls > .controls { margin-top: 0; }
+    .section-cursor { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 1.4em; line-height: 1.4em; }
+    .mode-controls > * { grid-area: 1 / 1; }
+    .mode-controls > [hidden] { display: flex; visibility: hidden; }
     header { padding: 22px 4%; background: #133e4b; color: white; }
     header p { color: #c4dee4; margin: 6px 0 0; }
     h1 { font-size: 25px; margin: 0; }
@@ -17,7 +31,8 @@
     main { max-width: 1500px; margin: auto; padding: 22px; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 315px; gap: 18px; }
     .card { background: white; border: 1px solid #d6e1e4; border-radius: 12px; padding: 20px; margin-bottom: 18px; }
-    #map { height: 440px; border-radius: 9px; cursor: crosshair; }
+    #map { height: 68vh; min-height: 440px; border-radius: 9px; cursor: crosshair; }
+    #map-status-details > summary { color: #475569; font-size: 14px; cursor: pointer; }
     button, select, input, textarea { font: inherit; border-radius: 6px; border: 1px solid #aac0c7; padding: 9px; }
     textarea { width: 100%; resize: vertical; }
     button { cursor: pointer; background: #edf4f5; color: #183c48; }
@@ -66,8 +81,15 @@
   <div class="workspace">
     <section class="card">
       <h2>1. Select your transect</h2>
-      <p class="muted">Click the map to add vertices, from A to B. Pan and zoom normally. Each click extends the line.</p>
+      <p class="muted">Click the map to add vertices, from A to B; double-click to finish. Pan and zoom normally.</p>
       <div id="map" data-center="[52.26084998269849,4.476727057963672]" aria-label="Map for drawing a geological transect"></div>
+      <div class="controls">
+        <button id="undo" disabled>Undo last point</button>
+        <button id="clear" disabled>Clear line</button>
+        <button id="example" disabled>Example near map centre</button>
+        <button id="fit-bores" disabled>Zoom to boreholes</button>
+        <span id="line-info" class="muted">No line selected</span>
+      </div>
       <div class="legend" aria-label="Observation map legend">
         <span><i class="swatch" style="background:#8c3a9d"></i>BHR-G geological borehole</span>
         <span><i class="swatch" style="background:#df7b21"></i>BHR-GT geotechnical coring</span>
@@ -78,22 +100,18 @@
         <span><i class="swatch" style="background:#795548"></i>Salinity geophysical site</span>
         <span><i class="swatch" style="background:#5b21b6"></i>Salinity analysis + geophysics</span>
       </div>
-      <p id="map-bore-status" class="muted" role="status" aria-live="polite">Loading BRO borehole locations for the visible map extent...</p>
-      <p id="map-head-status" class="muted" role="status" aria-live="polite">Groundwater monitoring locations load from recent BRO dossier metadata.</p>
-      <details><summary>Groundwater location search details</summary><div id="map-head-sources"></div></details>
-      <p id="map-salinity-status" class="muted" role="status" aria-live="polite">Enable Salinity measurement locations in the map layer control to show analyses and geophysical sites.</p>
-      <details>
-        <summary>Salinity location source details</summary>
-        <div id="map-salinity-sources"></div>
-        <button id="reload-salinity-locations" disabled>Reload visible salinity locations</button>
+      <details id="map-status-details">
+        <summary id="map-status-summary">Map data status and sources</summary>
+        <p id="map-bore-status" class="muted" role="status" aria-live="polite">Loading BRO borehole locations for the visible map extent...</p>
+        <p id="map-head-status" class="muted" role="status" aria-live="polite">Groundwater monitoring locations load from recent BRO dossier metadata.</p>
+        <details><summary>Groundwater location search details</summary><div id="map-head-sources"></div></details>
+        <p id="map-salinity-status" class="muted" role="status" aria-live="polite">Enable Salinity measurement locations in the map layer control to show analyses and geophysical sites.</p>
+        <details>
+          <summary>Salinity location source details</summary>
+          <div id="map-salinity-sources"></div>
+          <button id="reload-salinity-locations" disabled>Reload visible salinity locations</button>
+        </details>
       </details>
-      <div class="controls">
-        <button id="undo" disabled>Undo last point</button>
-        <button id="clear" disabled>Clear line</button>
-        <button id="example" disabled>Example near map centre</button>
-        <button id="fit-bores" disabled>Zoom to boreholes</button>
-        <span id="line-info" class="muted">No line selected</span>
-      </div>
     </section>
     <aside class="card">
       <h2>2. Analyse the system</h2>
@@ -109,57 +127,61 @@
       <p class="muted">Local NetCDF files are preferred. Any online fallback or failed source is reported.</p>
       <label for="bore-buffer">Observation distance from line (m)</label>
       <input id="bore-buffer" type="number" value="250" min="25" max="500" step="25">
-      <div class="controls">
-        <button id="load-bores" disabled title="BRO locations in the visible map extent load automatically in the background, including records under review. Enable &quot;BRO borehole locations&quot; in the map layer control to show them; it starts unchecked. Locations only are requested; click a marker within the selected-line buffer to load its lithology. Legacy DINO records are not included.">Reload boreholes</button>
-        <button id="refresh-geology-cache" disabled title="Borehole locations, downloaded logs and GeoTOP/REGIS sections are kept on disk across restarts. Refresh to discover changed source data; then reload the section or individual logs. The head cache is separate.">Refresh geology cache</button>
-        <button id="load-nomenclator" disabled title="Depositional age and environment are sourced from the DINOloket stratigraphic nomenclator, kept on disk indefinitely once loaded. This is a one-time fetch of about 40 formation pages (requires internet access); section analysis never fetches it automatically.">Load DINOloket reference</button>
-      </div>
+      <details id="manual-tools">
+        <summary>Manual loading and caches</summary>
+        <p class="muted">Everything loads automatically; these are only needed to force a reload or clear a disk cache.</p>
+        <div class="controls">
+          <button id="load-bores" disabled title="BRO locations in the visible map extent load automatically in the background, including records under review. Enable &quot;BRO borehole locations&quot; in the map layer control to show them; it starts unchecked. Locations only are requested; click a marker within the selected-line buffer to load its lithology. Legacy DINO records are not included.">Reload boreholes</button>
+          <button id="refresh-geology-cache" disabled title="Borehole locations, downloaded logs and GeoTOP/REGIS sections are kept on disk across restarts. Refresh to discover changed source data; then reload the section or individual logs. The head cache is separate.">Refresh geology cache</button>
+          <button id="load-nomenclator" disabled title="Depositional age and environment are sourced from the DINOloket stratigraphic nomenclator, kept on disk indefinitely once loaded. This is a one-time fetch of about 40 formation pages (requires internet access); section analysis never fetches it automatically.">Load DINOloket reference</button>
+        </div>
+        <div class="controls">
+          <button id="load-heads" disabled title="Head measurements from 2000 to now load for filters within the same line buffer, automatically with the section or separately here. Blue map markers indicate recent dossier coverage, not downloaded series. Enable &quot;Groundwater heads (2000-present)&quot; in the map layer control to show them; it starts unchecked.">Load heads</button>
+          <button id="refresh-head-cache" disabled title="Head locations and downloaded measurements are kept on disk across restarts until you refresh. This clears all cached BRO head data and reloads visible locations; load heads again to download updated series.">Refresh head cache</button>
+        </div>
+        <div class="controls">
+          <button id="load-salinity" disabled title="Local NHI chloride and historical analyses/geophysical estimates load with the section or separately here. Select Groundwater salinity in the section dropdown to view them.">Load salinity</button>
+          <button id="load-lhm" disabled title="Samples the LHM4.1-ZZ transient fresh-salt model run (head, freshwater head, chloride) for the selected year along the line and derives flow-direction streamlines. Select LHM fresh-salt model in the section dropdown to view them.">Load LHM model</button>
+          <button id="refresh-lhm-cache" disabled title="LHM section results are kept on disk across restarts until you refresh. Source IDF/NetCDF files are not monitored for changes.">Refresh LHM cache</button>
+        </div>
+      </details>
       <p id="nomenclator-status" class="muted" role="status" aria-live="polite"></p>
-      <div class="controls">
-        <button id="load-heads" disabled title="Head measurements from 2000 to now load for filters within the same line buffer, automatically with the section or separately here. Blue map markers indicate recent dossier coverage, not downloaded series. Enable &quot;Groundwater heads (2000-present)&quot; in the map layer control to show them; it starts unchecked.">Load heads</button>
-        <button id="refresh-head-cache" disabled title="Head locations and downloaded measurements are kept on disk across restarts until you refresh. This clears all cached BRO head data and reloads visible locations; load heads again to download updated series.">Refresh head cache</button>
-      </div>
-      <div class="controls">
-        <button id="load-salinity" disabled title="Local NHI chloride and historical analyses/geophysical estimates load with the section or separately here. Select Groundwater salinity in the section dropdown to view them.">Load salinity</button>
-        <button id="load-lhm" disabled title="Samples the LHM4.1-ZZ transient fresh-salt model run (head, freshwater head, chloride) for the selected year along the line and derives flow-direction streamlines. Select LHM fresh-salt model in the section dropdown to view them.">Load LHM model</button>
-        <button id="refresh-lhm-cache" disabled title="LHM section results are kept on disk across restarts until you refresh. Source IDF/NetCDF files are not monitored for changes.">Refresh LHM cache</button>
-      </div>
       <p class="warning">The combined section overlays observations on models. Loading borelogs does not automatically validate the geological interpretation.</p>
     </aside>
   </div>
   <section id="combined-results" class="card">
     <h2>Hydrogeological cross-section</h2>
-    <label for="mode">Colour by</label>
-    <select id="mode"><option value="lithology">Lithology</option><option value="stratigraphy">Stratigraphic unit</option><option value="salinity">Groundwater salinity (chloride)</option><option value="lhm">LHM fresh-salt model</option></select>
-    <div id="salinity-controls" class="controls" hidden>
-      <label for="salinity-percentile">Salinity view</label>
-      <select id="salinity-percentile">
-        <option value="combined">p50 + p25/p50/p75 uncertainty overlay</option>
-        <option value="p25">p25 chloride</option><option value="p50">p50 chloride</option><option value="p75">p75 chloride</option>
-      </select>
-      <label for="salinity-threshold">Uncertainty threshold</label>
-      <select id="salinity-threshold"><option value="1">1 g/L (brackish/saline)</option><option value="5">5 g/L boundary</option><option value="0.15">0.15 g/L (fresh/brackish)</option></select>
-    </div>
-    <div id="lhm-controls" class="controls" hidden>
-      <label for="lhm-year">LHM year</label>
-      <select id="lhm-year"><option value="2020">2020</option></select>
-      <label for="lhm-colour">LHM colour by</label>
-      <select id="lhm-colour"><option value="chloride_g_l">Chloride (g/L)</option><option value="head_fresh">Freshwater head</option><option value="head">Head</option></select>
-      <label><input id="lhm-streamlines" type="checkbox" checked> Show streamlines</label>
-      <button id="lhm-play" disabled title="Steps through every LHM year from 2020 onwards (with its sea level) for the current line, loading missing years first, and loops until stopped.">Play years as movie</button>
-      <label for="lhm-frame-ms">Frame time</label>
-      <select id="lhm-frame-ms"><option value="800">0.8 s</option><option value="1500" selected>1.5 s</option><option value="3000">3 s</option></select>
+    <div class="controls mode-row">
+      <label for="mode">Colour by</label>
+      <select id="mode"><option value="lithology">Lithology</option><option value="stratigraphy">Stratigraphic unit</option><option value="salinity">Groundwater salinity (chloride)</option><option value="lhm">LHM fresh-salt model</option></select>
+      <div class="mode-controls">
+      <div id="salinity-controls" class="controls" hidden>
+        <label for="salinity-percentile">Salinity view</label>
+        <select id="salinity-percentile">
+          <option value="combined">p50 + p25/p50/p75 uncertainty overlay</option>
+          <option value="p25">p25 chloride</option><option value="p50">p50 chloride</option><option value="p75">p75 chloride</option>
+        </select>
+        <label for="salinity-threshold">Uncertainty threshold</label>
+        <select id="salinity-threshold"><option value="1">1 g/L (brackish/saline)</option><option value="5">5 g/L boundary</option><option value="0.15">0.15 g/L (fresh/brackish)</option></select>
+      </div>
+      <div id="lhm-controls" class="controls" hidden>
+        <label for="lhm-year">LHM year</label>
+        <select id="lhm-year"><option value="2020">2020</option></select>
+        <label for="lhm-colour">LHM colour by</label>
+        <select id="lhm-colour"><option value="chloride_g_l">Chloride (g/L)</option><option value="head_fresh">Freshwater head</option><option value="head">Head</option></select>
+        <label><input id="lhm-streamlines" type="checkbox" checked> Show streamlines</label>
+        <button id="lhm-play" disabled title="Steps through every LHM year from 2020 onwards (with its sea level) for the current line, loading missing years first, and loops until stopped.">Play years as movie</button>
+        <label for="lhm-frame-ms">Frame time</label>
+        <select id="lhm-frame-ms"><option value="800">0.8 s</option><option value="1500" selected>1.5 s</option><option value="3000">3 s</option></select>
+      </div>
+      </div>
     </div>
     <div class="controls">
       <button id="section-in">Zoom in</button>
       <button id="section-out">Zoom out</button>
       <button id="section-reset">Reset section view</button>
     </div>
-    <p class="muted">Scroll over the section to zoom at your pointer. Drag with the left or right mouse button to pan; release to update the view. Move your mouse over the section to see its transect position on the map.</p>
-    <p id="section-cursor" class="muted" aria-live="off">Move over the section to inspect a position.</p>
-    <p class="muted">REGIS II, GeoTOP and observed borelogs share the distance and m NAP axes. Groundwater screens are blue vertical bars; the coloured screen midpoint labels its median head (h). An open diamond shows that head elevation, connected to the screen by a dashed line. Screen elevation is not head elevation.</p>
-    <p class="muted">Salinity mode shows NHI chloride (g/L): choose p25, p50, p75 or the combined uncertainty overlay. In combined view, p50 colours remain visible beneath hatching where p25-p75 straddles the chosen threshold and three styled percentile boundaries. Circles show analyses; diamonds show geophysical estimates. Hover for all three percentiles, dates and off-line distances. Grey is no data.</p>
-    <p class="muted">LHM mode shows the LHM4.1-ZZ transient fresh-salt model run for a selected year (LHM year): colour by chloride, freshwater head or head; thin grey lines are flow-direction streamlines (not particle travel paths). Hover a cell for all three values and layer bounds. Where BRO heads are also loaded, every loaded screen is shown as a blue bar, as in the lithology/stratigraphy section; a hollow triangle additionally compares the nearest LHM layer's head at that screen where one exists at that depth.</p>
+    <p id="section-cursor" class="muted section-cursor" aria-live="off">Move over the section to inspect a position.</p>
     <div class="section-layout">
       <div id="combined-chart"></div>
       <div id="section-tooltip" role="tooltip" hidden></div>
@@ -170,6 +192,10 @@
       </aside>
     </div>
     <p id="combined-status" class="muted"></p>
+    <p class="muted">Scroll over the section to zoom at your pointer. Drag with the left or right mouse button to pan; release to update the view. Move your mouse over the section to see its transect position on the map.</p>
+    <p class="muted">REGIS II, GeoTOP and observed borelogs share the distance and m NAP axes. Groundwater screens are blue vertical bars; the coloured screen midpoint labels its median head (h). An open diamond shows that head elevation, connected to the screen by a dashed line. Screen elevation is not head elevation.</p>
+    <p class="muted">Salinity mode shows NHI chloride (g/L): choose p25, p50, p75 or the combined uncertainty overlay. In combined view, p50 colours remain visible beneath hatching where p25-p75 straddles the chosen threshold and three styled percentile boundaries. Circles show analyses; diamonds show geophysical estimates. Hover for all three percentiles, dates and off-line distances. Grey is no data.</p>
+    <p class="muted">LHM mode shows the LHM4.1-ZZ transient fresh-salt model run for a selected year (LHM year): colour by chloride, freshwater head or head; thin grey lines are flow-direction streamlines (not particle travel paths). Hover a cell for all three values and layer bounds. Where BRO heads are also loaded, every loaded screen is shown as a blue bar, as in the lithology/stratigraphy section; as in the lithology section, a circle at each screen's midpoint leads to a diamond at its median head, and here the circle is coloured by the difference with the nearest LHM layer's head (grey where no LHM layer exists at that depth).</p>
     <p class="warning">In lithology mode, REGIS aquifers are simplified to sand and aquitards to clay. This is a hydrogeological display convention, not a measured lithology. Complex/unclassified units remain grey. Borelogs always retain their observed soil descriptions.</p>
   </section>
   <section id="salinity-results" class="card" hidden>
@@ -248,7 +274,7 @@
       <div id="regis-source"></div>
     </section>
   </div>
-  <section class="card" aria-labelledby="data-chat-title">
+  <section class="card" aria-labelledby="data-chat-title" hidden>
     <h2 id="data-chat-title">Ask about the visible data</h2>
     <p id="data-chat-status" class="warning" role="status">AI chat is not available yet: no AI service has been configured. Questions cannot be sent and no data is transmitted.</p>
     <label for="data-chat-question">Your question (draft only)</label>
@@ -306,6 +332,20 @@ let sectionView=null, sectionPointer=null, miniMap=null, miniLine=null, miniPoin
 // made by the page itself, so they are not mistaken for the user zooming/panning the map;
 // miniViewKey is the line + horizontal section extent the map was last fitted to.
 let miniSyncing=false, miniViewKey="";
+// Basemaps for the main map's layer control; the profile-location map uses the same choice.
+const BASEMAPS={
+  "OpenStreetMap":["https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}],
+  "Aerial photo (PDOK, current)":["https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg",
+    {maxZoom:19,maxNativeZoom:19,attribution:'Aerial photo &copy; <a href="https://www.pdok.nl/">PDOK</a> / Beeldmateriaal Nederland'}],
+  "Satellite (Esri World Imagery)":["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {maxZoom:19,maxNativeZoom:18,attribution:"Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS user community"}],
+};
+let currentBasemap="OpenStreetMap", miniBasemap=null;
+function basemapLayer(name) {
+  const [url,options]=BASEMAPS[name];
+  return L.tileLayer(url,options);
+}
 const boreRenderer=typeof L!=="undefined"?L.canvas({padding:.5}):null;
 const boreholeColours={"BHR-G":"#8c3a9d","BHR-GT":"#df7b21","BHR-P":"#2a9d6f"};
 const lithColours = {0:"#aeafb0",1:"#8a593b",2:"#6fa76a",3:"#b4b578",5:"#fff09b",6:"#efc451",7:"#dd973e",8:"#d17678",9:"#94ccd5"};
@@ -384,6 +424,23 @@ function clearBores() {
   }
   renderCombined();
 }
+// A line is "finished" by a double-click (or the Example button). Until then every click adds a
+// vertex, even while the section for the current vertices is already loading or loaded; once
+// finished, the next click starts a new line. (Previously "a section is loaded" decided this, so
+// a fast cached load between two clicks reset a line that was still being drawn.)
+let lineFinished=false;
+function lineInfoText() {
+  if(!coordinates.length)return "No line selected: click the map to start one";
+  let length=0;
+  for(let i=1;i<coordinates.length;i++) length+=map.distance(coordinates[i-1],coordinates[i]);
+  const hint=coordinates.length<2?"click to add the next point"
+    :lineFinished?"finished: click the map to start a new line":"click to add points, double-click to finish";
+  return `${coordinates.length} vertices / ~${(length/1000).toFixed(2)} km \u00b7 ${hint}`;
+}
+function finishLine() {
+  if(coordinates.length<2)return;
+  lineFinished=true;$("line-info").textContent=lineInfoText();
+}
 function updateLine() {
   resetSectionView(false);
   drawn.setLatLngs(coordinates); markers.clearLayers();
@@ -392,9 +449,7 @@ function updateLine() {
     if(index===0 || index===coordinates.length-1)
       L.marker(point,{interactive:false,icon:L.divIcon({className:"",html:`<b style="background:white;padding:2px 6px;border:1px solid #075f70">${index===0?"A":"B"}</b>`})}).addTo(markers);
   });
-  let length=0;
-  for(let i=1;i<coordinates.length;i++) length+=map.distance(coordinates[i-1],coordinates[i]);
-  $("line-info").textContent=coordinates.length ? `${coordinates.length} vertices / ~${(length/1000).toFixed(2)} km` : "No line selected";
+  $("line-info").textContent=lineInfoText();
   syncControls();
   $("results").hidden=true; report=null; geologyFailed=false; autoLoadGeneration++;
   clearSalinity();
@@ -409,8 +464,8 @@ function updateLine() {
   queueAutoLoad();
   setStatus("Line changed. Load geology to analyse this transect.");
 }
-$("undo").onclick=()=>{coordinates.pop();updateLine();};
-$("clear").onclick=()=>{coordinates=[];updateLine();};
+$("undo").onclick=()=>{coordinates.pop();lineFinished=false;updateLine();};
+$("clear").onclick=()=>{coordinates=[];lineFinished=false;updateLine();};
 $("fit-bores").onclick=()=>{
   const locations=boreReport?.locations||boreReport?.boreholes||[];
   if(!locations.length)return;
@@ -420,7 +475,7 @@ $("fit-bores").onclick=()=>{
 };
 $("example").onclick=()=>{
   const c=map.getCenter();
-  coordinates=[[c.lat,c.lng-.012],[c.lat,c.lng+.012]];
+  coordinates=[[c.lat,c.lng-.012],[c.lat,c.lng+.012]];lineFinished=true;
   updateLine();map.fitBounds(drawn.getBounds().pad(.5));
 };
 for (const id of ["top","bottom"]) $(id).onchange=()=>{
@@ -635,12 +690,18 @@ function onMiniMapMoved() {
   miniViewKey=miniKey(sectionView);
   hideSectionPointer();renderCombined();
 }
+function syncMiniBasemap() {
+  if(!miniMap)return;
+  if(miniBasemap)miniMap.removeLayer(miniBasemap);
+  miniBasemap=basemapLayer(currentBasemap)
+    .on("tileerror",()=>{$("locator-status").textContent="Basemap unavailable; the profile line and cursor still show."}).addTo(miniMap);
+  miniBasemap.bringToBack?.();
+}
 function renderLocator(section) {
   if(!miniMap){
     miniMap=L.map("section-map",{scrollWheelZoom:true,dragging:true}).setView(map.getCenter(),map.getZoom());
     miniMap.on("moveend",onMiniMapMoved);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap"})
-      .on("tileerror",()=>{$("locator-status").textContent="Basemap unavailable; the profile line and cursor still show."}).addTo(miniMap);
+    syncMiniBasemap();
     miniLine=L.polyline([],{color:"#087c89",weight:3,interactive:false}).addTo(miniMap);
     miniLocations=L.layerGroup().addTo(miniMap);
   }
@@ -944,16 +1005,9 @@ function renderCombined() {
   const headMin=medians.length?Math.min(...medians):0,headMax=medians.length?Math.max(...medians):0;
   for(const record of headReport?.filters||[]){
     if(record.screen_mid_m_nap===null||record.median_m_nap===null)continue;
-    const x=px(record.distance_m),z=py(record.screen_mid_m_nap),h=py(record.median_m_nap);
-    const colour=headColour(record.median_m_nap,headMin,headMax);
-    const group=svgElement("g",{"data-head-filter":record.id});
-    group.append(svgElement("title",{},`${record.id} | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`));
-    group.append(svgElement("line",{x1:x,x2:x,y1:py(record.screen_top_m_nap),y2:py(record.screen_bottom_m_nap),stroke:"#1261a0","stroke-width":5}));
-    group.append(svgElement("line",{x1:x,x2:x,y1:z,y2:h,stroke:colour,"stroke-dasharray":"4 3","stroke-width":1.5}));
-    group.append(svgElement("circle",{cx:x,cy:z,r:5,fill:colour,stroke:"white","stroke-width":1.5}));
-    group.append(svgElement("path",{d:`M${x} ${h-5}l5 5 -5 5 -5 -5Z`,fill:"white",stroke:colour,"stroke-width":2}));
-    group.append(svgElement("text",{x:x+8,y:z-7,fill:colour,"font-size":12,stroke:"white","stroke-width":3,"paint-order":"stroke"},`h=${record.median_m_nap.toFixed(2)} m`));
-    layers.heads.append(group);
+    layers.heads.append(headGlyph(px,py,record,{colour:headColour(record.median_m_nap,headMin,headMax),
+      label:`h=${record.median_m_nap.toFixed(2)} m`,
+      title:`${record.id} | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`}));
     if(record.distance_m>=view.left&&record.distance_m<=view.right&&record.screen_top_m_nap>=view.bottom&&record.screen_bottom_m_nap<=view.top)headCount++;
   }
   legend(parent,Array.from(entries));
@@ -1147,12 +1201,12 @@ function renderLhmSection({svg,px,py,parent,view},section) {
   }
   const screens=svgElement("g",{"data-source":"lhm-head-screens","clip-path":"url(#section-clip)"});svg.append(screens);
   const comparison=svgElement("g",{"data-source":"lhm-head-comparison","clip-path":"url(#section-clip)"});svg.append(comparison);
-  const comparisons=[];
+  const comparisons=[],glyphs=[];
   for(const filter of headReport?.filters||[]){
     if(filter.screen_mid_m_nap===null)continue;
     // Every loaded screen is drawn here, matching the lithology/stratigraphy section, even when
     // no LHM layer exists at this depth/position to compare against (e.g. a deeper screen below
-    // the model's lowest layer at this point); only the comparison triangle below is conditional.
+    // the model's lowest layer at this point); only the difference colour of its circle is conditional.
     const x=px(filter.distance_m);
     const bar=svgElement("line",{x1:x,x2:x,y1:py(filter.screen_top_m_nap),y2:py(filter.screen_bottom_m_nap),
       stroke:"#1261a0","stroke-width":5});
@@ -1163,17 +1217,24 @@ function renderLhmSection({svg,px,py,parent,view},section) {
       const top=entry.top[i],bottom=entry.bottom[i];
       return top!==null&&bottom!==null&&filter.screen_mid_m_nap<=top&&filter.screen_mid_m_nap>=bottom;
     });
-    if(!match||match.head[i]===null||filter.median_m_nap===null)continue;
-    comparisons.push({filter,lhm:match.head[i],layer:match.layer,x:px(filter.distance_m),y:py(match.head[i]),
-      difference:match.head[i]-filter.median_m_nap});
+    if(filter.median_m_nap===null)continue;
+    const compared=match&&match.head[i]!==null;
+    glyphs.push({filter,compared});
+    if(compared)comparisons.push({filter,lhm:match.head[i],layer:match.layer,difference:match.head[i]-filter.median_m_nap});
   }
   const maxAbsDifference=comparisons.length?Math.max(...comparisons.map(c=>Math.abs(c.difference))):0;
-  for(const {filter,lhm,layer,x,y,difference} of comparisons){
-    const glyph=svgElement("g",{});
-    glyph.append(svgElement("title",{},`BRO median head ${filter.median_m_nap.toFixed(2)} m NAP vs LHM layer ${layer} head ${lhm.toFixed(2)} m NAP (difference ${difference.toFixed(2)} m, LHM ${difference>=0?"higher":"lower"})`));
-    glyph.append(svgElement("path",{d:`M${x-6} ${y+5}L${x+6} ${y+5}L${x} ${y-6}Z`,
-      fill:headDifferenceColour(difference,maxAbsDifference),stroke:"#1f2937","stroke-width":1}));
-    comparison.append(glyph);
+  for(const {filter,compared} of glyphs){
+    const c=compared?comparisons.find(entry=>entry.filter===filter):null;
+    const sign=value=>`${value>=0?"+":""}${value.toFixed(2)}`;
+    comparison.append(headGlyph(px,py,filter,c?{
+      colour:headDifferenceColour(c.difference,maxAbsDifference),outline:"#1f2937",lineColour:"#334155",
+      label:`\u0394=${sign(c.difference)} m`,
+      title:`${filter.id} | BRO median head ${filter.median_m_nap.toFixed(2)} m NAP vs LHM layer ${c.layer} head ${c.lhm.toFixed(2)} m NAP (difference ${c.difference.toFixed(2)} m, LHM ${c.difference>=0?"higher":"lower"}) | screen ${filter.screen_bottom_m_nap.toFixed(2)} to ${filter.screen_top_m_nap.toFixed(2)} m NAP`,
+    }:{
+      colour:"#cbd5e1",outline:"#1f2937",lineColour:"#334155",
+      label:`h=${filter.median_m_nap.toFixed(2)} m`,
+      title:`${filter.id} | median h=${filter.median_m_nap.toFixed(2)} m NAP | no LHM layer at this screen's depth/position to compare with`,
+    }));
   }
   renderLhmHeadComparisonTable(comparisons);
   const screenLegend=(headReport?.filters||[]).some(f=>f.screen_mid_m_nap!==null)?[["Monitoring screen","#1261a0"]]:[];
@@ -1184,9 +1245,20 @@ function renderLhmSection({svg,px,py,parent,view},section) {
     ["LHM \u2248 BRO (0 m)",headDifferenceColour(0,maxAbsDifference)],
     [`LHM higher (+${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(maxAbsDifference,maxAbsDifference)],
   ]);
-  parent.append(text("p",`LHM ${lhmReport.year} fresh-salt model run (LHM4.1-ZZ V35kpslr transient scenario). Streamlines (thin lines) show flow direction from a projected-flux stream function, not particle travel time or flow perpendicular to the line. Every loaded BRO screen is shown as a blue bar, as in the lithology/stratigraphy section. Triangles additionally compare a screen's median head with the nearest LHM layer's head at that position, where a model layer exists at that depth; fill colour encodes the signed difference (red = LHM higher, blue = LHM lower, white \u2248 no difference). Screens without a triangle have no LHM layer at that depth/position to compare against. A light shade over the LHM values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.`,"muted"));
+  parent.append(text("p",`LHM ${lhmReport.year} fresh-salt model run (LHM4.1-ZZ V35kpslr transient scenario). Streamlines (thin lines) show flow direction from a projected-flux stream function, not particle travel time or flow perpendicular to the line. Every loaded BRO screen is shown as a blue bar, as in the lithology/stratigraphy section. As in the lithology section, a circle marks each screen's midpoint and a dashed line leads to a diamond at its BRO median head; here the circle's colour is the difference between the nearest LHM layer's head and that median (\u0394, red = LHM higher, blue = LHM lower, white \u2248 no difference). Grey circles have no LHM layer at that depth/position to compare against. A light shade over the LHM values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.`,"muted"));
   $("combined-status").textContent=`LHM ${lhmReport.year}: ${lhmReport.layers.length} layers visible | ${lhmReport.streamlines.length} streamline(s) | colour by ${variable}${lhmReport.from_cache?" | reused from disk cache":""}`;
   $("combined-status").className="muted";
+}
+function headGlyph(px,py,record,{colour,label,title,outline="white",lineColour=colour}) {
+  const x=px(record.distance_m),z=py(record.screen_mid_m_nap),h=py(record.median_m_nap);
+  const group=svgElement("g",{"data-head-filter":record.id});
+  group.append(svgElement("title",{},title));
+  group.append(svgElement("line",{x1:x,x2:x,y1:py(record.screen_top_m_nap),y2:py(record.screen_bottom_m_nap),stroke:"#1261a0","stroke-width":5}));
+  group.append(svgElement("line",{x1:x,x2:x,y1:z,y2:h,stroke:lineColour,"stroke-dasharray":"4 3","stroke-width":1.5}));
+  group.append(svgElement("circle",{cx:x,cy:z,r:5,fill:colour,stroke:outline,"stroke-width":1.5}));
+  group.append(svgElement("path",{d:`M${x} ${h-5}l5 5 -5 5 -5 -5Z`,fill:"white",stroke:lineColour,"stroke-width":2}));
+  group.append(svgElement("text",{x:x+8,y:z-7,fill:lineColour,"font-size":12,stroke:"white","stroke-width":3,"paint-order":"stroke"},label));
+  return group;
 }
 function headDifferenceColour(difference,maxAbsDifference) {
   if(!Number.isFinite(difference))return "#7c2d12";
@@ -1923,11 +1995,14 @@ $("download").onclick=()=>{
   try{
     if(typeof L==="undefined")throw new Error("Leaflet could not load. Check internet access to unpkg.com and reload.");
     map=L.map("map",{doubleClickZoom:false}).setView(JSON.parse($("map").dataset.center),13);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'})
-      .on("tileerror",()=>setStatus("Basemap tiles could not load. Check internet access; the line tool still works.",true)).addTo(map);
+    const baseLayers=Object.fromEntries(Object.keys(BASEMAPS).map(name=>[name,basemapLayer(name)
+      .on("tileerror",()=>setStatus("Basemap tiles could not load. Check internet access; the line tool still works.",true))]));
+    baseLayers[currentBasemap].addTo(map);
+    // The profile-location map follows the basemap chosen here.
+    map.on("baselayerchange",event=>{currentBasemap=event.name;syncMiniBasemap();});
     drawn=L.polyline([],{color:"#087c89",weight:4}).addTo(map);markers=L.layerGroup().addTo(map);
     boreMarkers=L.layerGroup();headMarkers=L.layerGroup();salinityMarkers=L.layerGroup();
-    L.control.layers(null,{"BRO borehole locations":boreMarkers,"Groundwater heads (2000-present)":headMarkers,"Salinity measurement locations":salinityMarkers},{collapsed:false}).addTo(map);
+    L.control.layers(baseLayers,{"BRO borehole locations":boreMarkers,"Groundwater heads (2000-present)":headMarkers,"Salinity measurement locations":salinityMarkers},{collapsed:false}).addTo(map);
     map.on("overlayadd",event=>{
       if(event.layer===salinityMarkers){$("reload-salinity-locations").disabled=false;queueSalinityLocations();}
     });
@@ -1941,13 +2016,30 @@ $("download").onclick=()=>{
     });
     map.on("click",event=>{
       if(busy)return;
-      // Once a cross-section is loaded, clicking the map starts a fresh line instead of
-      // extending the current one; while still drawing (nothing loaded yet) clicks keep
-      // adding vertices as before.
-      coordinates=sectionData()?[[event.latlng.lat,event.latlng.lng]]:[...coordinates,[event.latlng.lat,event.latlng.lng]];
+      const point=[event.latlng.lat,event.latlng.lng];
+      // After a finished line, a click starts a new one; while drawing, clicks add vertices,
+      // whatever has loaded meanwhile.
+      if(lineFinished){coordinates=[point];lineFinished=false;updateLine();return;}
+      // The two clicks of a double-click land on the same spot: add that vertex only once.
+      const last=coordinates.at(-1);
+      if(last&&map.distance(last,point)<0.5)return;
+      coordinates=[...coordinates,point];
       updateLine();
     });
+    // Double-click finishes the line (the map's double-click zoom is disabled).
+    map.on("dblclick",()=>finishLine());
     map.on("moveend",queueLocations);
+    // The map status messages are folded away; flag warnings/errors in the folded heading.
+    const mapStatusIds=["map-bore-status","map-head-status","map-salinity-status"];
+    const flagMapStatus=()=>{
+      const issue=mapStatusIds.some(id=>["warning","error"].includes($(id).className));
+      $("map-status-summary").textContent=`Map data status and sources${issue?" — ⚠ check for issues":""}`;
+      $("map-status-summary").style.color=issue?"#b45309":"";
+    };
+    if(typeof MutationObserver!=="undefined"){
+      const observer=new MutationObserver(flagMapStatus);
+      for(const id of mapStatusIds)observer.observe($(id),{attributes:true,attributeFilter:["class"]});
+    }
     map.on("moveend",()=>queueSalinityLocations());
     setBusy(false);
     queueLocations();
