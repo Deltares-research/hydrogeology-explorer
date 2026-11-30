@@ -271,7 +271,7 @@ async function main() {
   assert.ok(glyph.children.some(node=>node.textContent==="h=1.50 m"));
 
   context.lhmFixture={
-    status:"ok",source:"P:\\data\\model-runs\\LHMzz-41_runs\\LHM4.1-ZZ_V35kpslr_tr",
+    status:"ok",source:"C:\\data\\LHM\\run",
     requested_year:2020,year:2020,available_years:[2020,2078,2129,2205,2277],
     sea_level_rise_m:0,sea_level_rise_by_year:{"2020":0,"2078":.5,"2129":1,"2205":2,"2277":3},
     retrieved_at:"2026-11-12T00:00:00Z",from_cache:false,

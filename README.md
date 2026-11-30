@@ -34,9 +34,9 @@ and which data sources to use:
 
 ```toml
 [paths]
-geotop = 'C:\data\GEOTOP\geotop.nc'
-chloride_3d = 'C:\data\NHIzoetzout\3dchloride_for_crosssections.nc'
-lhm_zarr = 'C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr'
+geotop = 'C:\data\GeoTOP\geotop.nc'
+chloride_3d = 'C:\data\NHI\3dchloride_for_crosssections.nc'
+lhm_zarr = 'C:\data\LHM\lhmzz.zarr'
 # ...
 
 [sources]

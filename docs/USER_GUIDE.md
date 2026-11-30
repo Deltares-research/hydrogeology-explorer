@@ -728,8 +728,7 @@ Source data is the LHM4.1-ZZ "V35kpslr" transient fresh-salt model run,
 provided locally as iMOD IDF rasters plus a layer-geometry NetCDF, all on the
 national 250 m RD grid:
 
-- the run folder (`[paths] lhm_dir`, e.g.
-  `P:\data\model-runs\LHMzz-41_runs\LHM4.1-ZZ_V35kpslr_tr`): `head_zh\`,
+- the run folder (`[paths] lhm_dir`): `head_zh\`,
   `head_fresh_zh\`, `conc_zh\`: per-layer (1-39) head, freshwater-equivalent
   head and chloride concentration IDFs, one set of 39 files per available
   year/timestep (e.g. 2000, 2020, 2078, 2129, 2205, 2277).

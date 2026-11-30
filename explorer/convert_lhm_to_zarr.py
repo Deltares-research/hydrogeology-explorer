@@ -13,7 +13,7 @@ means a local transect for one year only touches the handful of chunks near it, 
 country or every other year.
 
 ``lhm_model.py`` prefers this converted store automatically once it exists at
-``LHM_ZARR_DIR`` (default ``C:\\data\\NHIzoetzout\\LHMzz_zarr``), falling back to the
+``LHM_ZARR_DIR`` (default: ``[paths] lhm_zarr`` in config.toml), falling back to the
 original IDFs/NetCDF if it is missing - this script is optional and can be re-run at any time
 without changing application behaviour beyond speed.
 

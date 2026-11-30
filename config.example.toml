@@ -10,34 +10,37 @@
 # Windows paths, so backslashes need no escaping.
 
 [paths]
+# All paths are commented out: uncomment and point them at your copies of the data.
+# The example locations below are placeholders.
+
 # GeoTOP voxel model (NetCDF, national). Optional: read online when missing.
-geotop = 'C:\data\GEOTOP\geotop.nc'
+# geotop = 'C:\data\GeoTOP\geotop.nc'
 # Optional re-tiled copy for faster reads; make it with: pixi run retile-geology geotop
-geotop_tiled = 'C:\data\GEOTOP\geotop_tiled.nc'
+# geotop_tiled = 'C:\data\GeoTOP\geotop_tiled.nc'
 
 # REGIS II hydrogeological model (NetCDF, national). Optional: read online when missing.
-regis = 'C:\data\REGIS\REGIS.nc'
-regis_tiled = 'C:\data\REGIS\REGIS_tiled.nc'
+# regis = 'C:\data\REGIS\REGIS.nc'
+# regis_tiled = 'C:\data\REGIS\REGIS_tiled.nc'
 
 # GeoTOP hydraulic conductivity tables, needed for the Holocene cover resistance:
 # TNO report 2025 R10421, appendix B, and the older GeoTOP k-value table.
-geotop_k_table = 'C:\data\GEOTOP\TNO_2025_R10421_bijlage_B_Kh_Kv_volledig_gecontroleerd.csv'
-geotop_k_table_legacy = 'C:\data\GEOTOP\GeoTOP_k_values_2.0.csv'
+# geotop_k_table = 'C:\data\GeoTOP\TNO_2025_R10421_bijlage_B_Kh_Kv_volledig_gecontroleerd.csv'
+# geotop_k_table_legacy = 'C:\data\GeoTOP\GeoTOP_k_values_2.0.csv'
 
 # NHI fresh-salt: interpolated 3D chloride (NetCDF) and the measurement locations/values (GeoPackage).
-chloride_3d = 'C:\data\NHIzoetzout\3dchloride_for_crosssections.nc'
-salinity_measurements = 'C:\data\NHIzoetzout\xyzv_metingentotaal.gpkg'
+# chloride_3d = 'C:\data\NHI\3dchloride_for_crosssections.nc'
+# salinity_measurements = 'C:\data\NHI\xyzv_metingentotaal.gpkg'
 
 # LHM fresh-salt model (LHM4.1-ZZ). The explorer reads the converted zarr store; make it with
-#   pixi run convert-lhm --lhm-dir <run folder with head_zh, conc_zh, ...>
-lhm_zarr = 'C:\data\NHIzoetzout\LHMzz\lhmzz_kpslr_tiled.zarr'
+#   pixi run convert-lhm   (reads lhm_dir, writes lhm_zarr)
+# lhm_zarr = 'C:\data\LHM\lhmzz.zarr'
 # Layer top/bottom elevations (only needed when the zarr store does not include them).
-lhm_topbot = 'C:\data\NHIzoetzout\LHMzz\top_bot.nc'
-# The original IDF run folder (only needed to convert, or without a zarr store).
-# lhm_dir = 'P:\data\model-runs\LHMzz-41_runs\LHM4.1-ZZ_V35kpslr_tr'
+# lhm_topbot = 'C:\data\LHM\top_bot.nc'
+# The model run folder with head_zh, conc_zh, ... IDF output (only needed to convert).
+# lhm_dir = 'C:\data\LHM\run'
 
 # Where downloads and computed sections are cached (default: .cache in the repository).
-# cache_dir = 'D:\cache\hydrogeology-explorer'
+# cache_dir = 'C:\data\cache\hydrogeology-explorer'
 
 [sources]
 # Switch data sources on (true) or off (false). Switched-off sources are not requested and

@@ -71,7 +71,10 @@ class ConfigFileTests(unittest.TestCase):
         example = config.REPO_ROOT / "config.example.toml"
         self.use(example.read_text(encoding="utf-8"))
         self.assertTrue(all(config.enabled(name) for name in config.SOURCES))
-        self.assertTrue(config.path_setting("geotop"))
+        # All example paths are commented out: a fresh copy runs on public data only.
+        self.assertEqual(config.settings().get("paths", {}), {})
+        commented = [line for line in example.read_text(encoding="utf-8").splitlines() if line.startswith("# geotop = ")]
+        self.assertEqual(len(commented), 1, "The example still documents each path.")
 
 
 class SourceSwitchServerTests(unittest.TestCase):
