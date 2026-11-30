@@ -5,24 +5,49 @@ import gzip
 import json
 from pathlib import Path
 import sqlite3
+import threading
 
 CACHE_PATH = Path(__file__).resolve().parents[3] / ".cache" / "bro-heads.sqlite3"
 CACHE_VERSION = 1
 
 
+_SCHEMA_READY: set[str] = set()
+_SCHEMA_LOCK = threading.Lock()
+
+
+def _ensure_schema(path: Path) -> None:
+    """Create the tables once per process and database file.
+
+    Doing this on every connection made each cache *lookup* a write transaction (the
+    INSERT OR IGNORE below), so parallel lookups queued behind one another: ~0.2-0.3 s each,
+    seconds per request even when everything was cached.
+    """
+    key = str(path)
+    if key in _SCHEMA_READY and path.exists():
+        return
+    with _SCHEMA_LOCK:
+        if key in _SCHEMA_READY and path.exists():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=30)) as database, database:
+            # Write-ahead logging: readers never wait for a writer (persistent per file).
+            database.execute("PRAGMA journal_mode=WAL")
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK (id=1), generation INTEGER NOT NULL)"
+            )
+            database.execute("INSERT OR IGNORE INTO cache_state VALUES (1, 0)")
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS entries (version INTEGER, namespace TEXT, key TEXT, "
+                "retrieved TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (version, namespace, key))"
+            )
+        _SCHEMA_READY.add(key)
+
+
 @contextmanager
 def connection(path: Path | None = None):
     path = CACHE_PATH if path is None else path
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_schema(path)
     with closing(sqlite3.connect(path, timeout=30)) as database, database:
-        database.execute(
-            "CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK (id=1), generation INTEGER NOT NULL)"
-        )
-        database.execute("INSERT OR IGNORE INTO cache_state VALUES (1, 0)")
-        database.execute(
-            "CREATE TABLE IF NOT EXISTS entries (version INTEGER, namespace TEXT, key TEXT, "
-            "retrieved TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (version, namespace, key))"
-        )
         yield database
 
 

@@ -1657,7 +1657,22 @@ $("load-heads").onclick=async()=>{
     setStatus(data.status==="ok"?"Groundwater heads and flow-pattern summary loaded.":"Head retrieval is incomplete; see source failures.",data.status!=="ok");
   }catch(error){if(error?.name!=="AbortError")setStatus(error.message,true);}
 };
-$("download-heads").onclick=()=>downloadJSON(headReport,"groundwater-heads.json");
+// The section's heads carry medians only; the individual measurements (tens of MB for a line)
+// are requested only for this download.
+$("download-heads").onclick=async()=>{
+  if(!headReport)return;
+  const button=$("download-heads");button.disabled=true;
+  $("head-status").textContent="Preparing the download with all individual head measurements...";
+  try{
+    const data=await requestData("/api/heads",{coordinates:headReport.coordinates_wgs84,top:headReport.top,
+      bottom:headReport.bottom,buffer_m:headReport.buffer_m,include_measurements:true},
+      progress=>{$("head-status").textContent=`Preparing the download with all head measurements (${progress})...`;});
+    downloadJSON(data,"groundwater-heads.json");
+    $("head-status").textContent="Downloaded all individual head measurements for the loaded filters.";
+  }catch(error){
+    $("head-status").textContent=`Head download failed: ${error.message}`;$("head-status").className="error";
+  }finally{button.disabled=false;}
+};
 $("refresh-head-cache").onclick=async()=>{
   setBusy(true);locationGeneration++;
   setStatus("Clearing the persistent BRO head cache...");
@@ -1952,14 +1967,15 @@ async function autoLoadNext(generation) {
   // The three local models (geology, salinity, LHM) start together and immediately - they run
   // in parallel on the server and never wait for map location searches. Each *Once loader
   // de-duplicates against its own in-flight request and re-queues this function when done.
+  // Heads start together with the models: they run on their own server worker, and from the
+  // disk cache they take a fraction of a second (medians only, no measurement series).
+  if(!headReport&&!headsFailed&&!headsPromise)loadHeadsOnce().catch(()=>{});
   const models=[];
   if(!report&&!geologyFailed)models.push(loadGeologyOnce());
   if(!salinityReport&&!salinityFailed)models.push(loadSalinityOnce());
   if(!lhmReport&&!lhmFailed)models.push(loadLhmOnce());
   if(models.length){Promise.allSettled(models);return;}
-  // Measurements follow once every model has settled: heads first (they start on their own
-  // server worker, not behind borelog downloads), then borelogs one at a time.
-  if(!headReport&&!headsFailed&&!headsPromise)loadHeadsOnce().catch(()=>{});
+  // Borelogs follow once every model has settled, one at a time.
   if(autoLoadRunning)return;
   autoLoadRunning=true;
   try{

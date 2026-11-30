@@ -300,9 +300,10 @@ class HeadTests(unittest.TestCase):
         with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
             heads.hpd.GroundwaterObs, "from_bro", return_value=observation(),
         ) as read:
-            original = heads.retrieve_heads(request_payload())
+            original = heads.retrieve_heads({**request_payload(), "include_measurements": True})
         self.assertEqual(read.call_count, 1)
         self.assertFalse(original["filters"][0]["from_cache"])
+        self.assertTrue(original["measurements_included"])
         payload = request_payload()
         payload["coordinates"] = [
             list(heads.TO_WGS.transform(x, 475248)) for x in [92341, 93341]
@@ -312,8 +313,14 @@ class HeadTests(unittest.TestCase):
         with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
             heads.hpd.GroundwaterObs, "from_bro", side_effect=AssertionError("Must reuse persisted download"),
         ):
-            cached = heads.retrieve_heads(payload)
+            cached = heads.retrieve_heads({**payload, "include_measurements": True})
+            summary = heads.retrieve_heads(payload)
         self.assertEqual(cached["status"], "ok")
+        # The section response carries the median and metadata, not the (large) series.
+        self.assertFalse(summary["measurements_included"])
+        self.assertNotIn("measurements", summary["filters"][0])
+        self.assertEqual(summary["filters"][0]["median_m_nap"], original["filters"][0]["median_m_nap"])
+        self.assertTrue(summary["filters"][0]["from_cache"])
         a, b = original["filters"][0], cached["filters"][0]
         self.assertTrue(b["from_cache"])
         self.assertEqual(a["retrieved_at"], b["retrieved_at"])
@@ -362,6 +369,25 @@ class HeadTests(unittest.TestCase):
         self.assertEqual(heads.flow_patterns([shallow, lateral])["lateral"], [])
         self.assertEqual(heads.flow_patterns([shallow, deep])["lateral"], [])
 
+
+    def test_section_heads_use_summary_without_decoding_the_series(self):
+        inventory = {"locations": [location()], "failures": []}
+        with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
+            heads.hpd.GroundwaterObs, "from_bro", return_value=observation(),
+        ):
+            first = heads.retrieve_heads(request_payload())
+        self.assertNotIn("measurements", first["filters"][0])
+        self.assertIsNotNone(head_cache.load("head-series", "GMW000000000001_1")[0],
+                             "The full series is still cached for downloads.")
+        loaded = []
+        original_load = head_cache.load
+        with patch.object(heads, "search_recent_locations", return_value=inventory), patch.object(
+            head_cache, "load", side_effect=lambda namespace, key, **kw: loaded.append(namespace) or original_load(namespace, key, **kw),
+        ):
+            heads.retrieve_heads(request_payload())
+        self.assertEqual(loaded, ["head-summary"], "A cached section request must not load the full series.")
+        with self.assertRaisesRegex(ValueError, "include_measurements"):
+            heads.retrieve_heads({**request_payload(), "include_measurements": "yes"})
 
     def test_cancelled_job_stops_before_downloading_series(self):
         inventory = {"locations": [location()], "failures": []}

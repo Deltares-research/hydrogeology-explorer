@@ -876,8 +876,8 @@ async function main() {
   const pipelineUrls=()=>requests.slice(baseline).map(request=>request.url)
     .filter(url=>["/api/section","/api/salinity","/api/lhm-section","/api/borehole","/api/heads"].includes(url));
   await tick(250);
-  assert.deepEqual(pipelineUrls().slice().sort(),["/api/lhm-section","/api/salinity","/api/section"],
-    "Geology, salinity and LHM must all start together first, before borehole logs or heads.");
+  assert.deepEqual(pipelineUrls().slice().sort(),["/api/heads","/api/lhm-section","/api/salinity","/api/section"],
+    "Heads, geology, salinity and LHM must all start together first, before borehole logs.");
   assert.equal(element("load-heads").disabled,false,
     "Load buttons must stay clickable while a background resource is loading, to jump the queue.");
   assert.equal(element("load-salinity").disabled,false);
@@ -897,17 +897,15 @@ async function main() {
   assert.equal(vm.runInContext("salinityReport",context),context.salinityFixture);
   assert.equal(vm.runInContext("lhmReport",context),context.lhmFixture);
   await tick(250);
-  const modelUrls=pipelineUrls().slice(0,3).sort();
-  assert.deepEqual(modelUrls,["/api/lhm-section","/api/salinity","/api/section"]);
-  assert.deepEqual(pipelineUrls().slice(3),["/api/heads","/api/borehole"],
-    "After the models, head measurements must start first (they take precedence), followed by "+
-    "borehole lithology within the line buffer, without re-requesting an already-loaded model.");
+  const modelUrls=pipelineUrls().slice(0,4).sort();
+  assert.deepEqual(modelUrls,["/api/heads","/api/lhm-section","/api/salinity","/api/section"]);
+  assert.deepEqual(pipelineUrls().slice(4),["/api/borehole"],
+    "Borehole lithology within the line buffer follows the models, without re-requesting anything already loaded.");
   await tick(1000);
   assert.equal(vm.runInContext("boreReport.boreholes.length",context),1);
   assert.equal(vm.runInContext("boreReport.boreholes[0].id",context),"AUTO_BORE");
   await tick(250);
-  assert.deepEqual(pipelineUrls().slice(3),["/api/heads","/api/borehole"],
-    "Heads must not be requested twice.");
+  assert.deepEqual(pipelineUrls().slice(4),["/api/borehole"],"Heads must not be requested twice.");
   await tick(1000);
   assert.equal(vm.runInContext("headReport",context),context.fixture);
   const pipelineRequestCount=pipelineUrls().length;

@@ -423,6 +423,9 @@ def retrieve_heads(payload: dict) -> dict:
     buffer = payload.get("buffer_m", 250)
     if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not np.isfinite(buffer) or not 25 <= buffer <= 500:
         raise ValueError("Head search buffer must be between 25 and 500 metres.")
+    include = payload.get("include_measurements", False)
+    if not isinstance(include, bool):
+        raise ValueError("include_measurements must be true or false.")
     xmin, ymin, xmax, ymax = line.bounds
     bbox = (xmin - buffer, ymin - buffer, xmax + buffer, ymax + buffer)
     inventory = search_recent_locations(bbox, line, buffer)
@@ -438,18 +441,32 @@ def retrieve_heads(payload: dict) -> dict:
         # Checked before every download, so a cancelled job (the user drew a new line) stops
         # within one in-flight download per worker. Finished downloads stay cached on disk.
         check_cancelled(cancel)
-        record, retrieved, generation = head_cache.load("head-series", location["id"])
+        # The section needs only per-filter metadata and the median; full series (up to ~150k
+        # logger values per filter since 2000) are tens of MB per line. A small summary entry is
+        # therefore cached next to each series and used unless the measurements are requested
+        # (Download heads), so the big series is not even decompressed.
+        record = None
+        if not include:
+            record, retrieved, generation = head_cache.load("head-summary", location["id"])
         cached = record is not None
         if record is None:
-            obs = hpd.GroundwaterObs.from_bro(
-                location["well_id"], tube_nr=location["tube_nr"], tmin=START,
-                tmax=now + timedelta(days=1), crs=28992,
-                to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
-            )
-            record = normalize_head(obs, location, line, buffer, now)
-            retrieved = now.isoformat()
-            record["retrieved_at"] = retrieved
-            head_cache.store("head-series", location["id"], record, retrieved, generation)
+            record, retrieved, generation = head_cache.load("head-series", location["id"])
+            cached = record is not None
+            if record is None:
+                obs = hpd.GroundwaterObs.from_bro(
+                    location["well_id"], tube_nr=location["tube_nr"], tmin=START,
+                    tmax=now + timedelta(days=1), crs=28992,
+                    to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
+                )
+                record = normalize_head(obs, location, line, buffer, now)
+                retrieved = now.isoformat()
+                record["retrieved_at"] = retrieved
+                head_cache.store("head-series", location["id"], record, retrieved, generation)
+            if isinstance(record, dict):
+                summary = {key: value for key, value in record.items() if key != "measurements"}
+                head_cache.store("head-summary", location["id"], summary, retrieved, generation)
+                if not include:
+                    record = summary
         if not isinstance(record, dict):
             raise ValueError("Invalid cached head series. Refresh the BRO head cache.")
         point = Point(record["x_rd"], record["y_rd"])
@@ -485,9 +502,11 @@ def retrieve_heads(payload: dict) -> dict:
         "crs": "EPSG:28992", "unit": "m NAP", "timezone": "UTC",
         "coordinates_wgs84": payload["coordinates"], "coordinates_rd": list(map(list, line.coords)),
         "map_trace": map_trace(line), "length_m": line.length, "buffer_m": buffer, **options,
-        "filters": records, "failures": failures, "flow": flow_patterns(records),
+        "measurements_included": include, "filters": records, "failures": failures, "flow": flow_patterns(records),
         "warnings": [
             "Only recent BRO measurements for filters within the true selected-line buffer are requested.",
+            "The section response carries per-filter medians and metadata only; the individual measurements "
+            "are included on request (include_measurements, used by Download heads).",
             "Per-filter medians use all finite 2000-present observations except qualifier afgekeurd; "
             "other qualifiers and duplicate timestamps are retained and counted. No outlier removal, gap filling or resampling is applied.",
             "Screen positions and elevations use BRO metadata as retrieved for the cached download; "

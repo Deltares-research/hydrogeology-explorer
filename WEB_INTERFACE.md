@@ -190,6 +190,11 @@ uv pip install --python .venv-geology\Scripts\python.exe -r src\1-prepare\analys
     table, quality counts, actual time coverage and screen-aware comparisons.
     **Download heads (JSON)** exports metadata, individual recent measurements
     with qualifiers, inclusion flags, medians, warnings and flow comparisons.
+    The section itself only receives each filter's median and metadata (a few
+    tens of kB); the individual measurements - often tens of MB for a line,
+    with logger series of up to ~150,000 values per filter - are requested
+    from the server only when you click the download button, which can take
+    several seconds.
 11. Select **Groundwater salinity (chloride)** in the section's **Colour by**
     dropdown. **Salinity view** defaults to **p50 + p25/p50/p75 uncertainty
     overlay**; individual p25, p50 and p75 colour views are also available.
@@ -363,12 +368,14 @@ models - geology (GeoTOP/REGIS section), salinity and the LHM fresh-salt
 model - are requested together as soon as the line exists, in their own
 server worker pool, so they never wait for BRO network searches. LHM (zarr)
 runs alongside the others; geology and salinity (both compressed NetCDF) take
-turns, which is faster than interleaving them. Only once all three have finished (or failed) does it
-start the groundwater head measurements, which take precedence: they run on
-their own server worker, so they never queue behind borelog or map-location
-searches, and download up to four filter series in parallel. Individual
-borehole lithology logs within the observation buffer then load alongside,
-one request at a time.
+turns, which is faster than interleaving them. The groundwater head
+measurements start at the same time: they run on their own server worker, so
+they never queue behind the models or borelog/map-location searches, and
+download up to four filter series in parallel. From the disk cache they take
+a fraction of a second (the section needs only each filter's median; a small
+summary is cached per filter so the full series is not even read). Once the
+three models have finished (or failed), individual borehole lithology logs
+within the observation buffer load, one request at a time.
 
 When the line (or elevation window or buffer) changes while heads are still
 downloading, the page stops waiting for the old request, cancels it on the
