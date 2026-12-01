@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -203,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
             lon, lat = Transformer.from_crs(28992, 4326, always_xy=True).transform(x, y)
             body = body.replace(b'data-center="[52.26084998269849,4.476727057963672]" data-zoom="13"',
                                 f'data-center="[{lat},{lon}]" data-zoom="{zoom}"'.encode(), 1)
+            # ... and its title ([page] title).
+            title = html.escape(config.page_title()).encode()
+            body = body.replace(b"<title>Hydrogeological system analysis |", b"<title>" + title + b" |", 1)
+            body = body.replace(b"<h1>Hydrogeological system analysis</h1>", b"<h1>" + title + b"</h1>", 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

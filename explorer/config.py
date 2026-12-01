@@ -69,7 +69,7 @@ def settings() -> dict:
         return {}
     with path.open("rb") as handle:
         data = tomllib.load(handle)
-    unknown_tables = set(data) - {"paths", "sources", "server", "map"}
+    unknown_tables = set(data) - {"paths", "sources", "server", "map", "page"}
     if unknown_tables:
         raise ValueError(f"Unknown section(s) in {path}: {', '.join(sorted(unknown_tables))}. See config.example.toml.")
     unknown_paths = set(data.get("paths", {})) - set(PATHS)
@@ -135,6 +135,17 @@ def map_start() -> tuple[list[float], int]:
     return [float(center[0]), float(center[1])], zoom
 
 
+DEFAULT_TITLE = "Hydrogeological system analysis"
+
+
+def page_title() -> str:
+    """The page heading: [page] title, e.g. the project or region; default a generic heading."""
+    title = settings().get("page", {}).get("title", DEFAULT_TITLE)
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("[page] title must be a non-empty text.")
+    return title.strip()
+
+
 def cache_dir() -> Path:
     return Path(path_setting("cache_dir") or REPO_ROOT / ".cache")
 
@@ -143,6 +154,7 @@ def summary() -> dict:
     """What the page needs to know: which sources are on, and which local files exist."""
     return {
         "config_file": str(config_file()) if config_file() else None,
+        "title": page_title(),
         "sources": {name: enabled(name) for name in SOURCES},
         "source_labels": SOURCES,
         "paths": {

@@ -58,5 +58,9 @@ nomenclator = true   # DINOloket stratigraphic nomenclator: age and depositional
 center_rd = [92841, 475148]
 zoom = 13
 
+[page]
+# The heading of the page and the browser tab, e.g. the project or region.
+title = "Hydrogeological system analysis"
+
 [server]
 port = 8765

@@ -45,6 +45,9 @@ lhm = false      # switched-off sources are not loaded and disappear from the pa
 
 [map]
 center_rd = [92841, 475148]   # where the map opens (RD New)
+
+[page]
+title = "My project area"     # heading of the page
 ```
 
 Every setting is optional. Without `config.toml` the explorer still works with public data only:

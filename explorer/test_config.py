@@ -67,6 +67,15 @@ class ConfigFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "zoom"):
             config.map_start()
 
+    def test_page_title(self):
+        self.use("")
+        self.assertEqual(config.page_title(), "Hydrogeological system analysis")
+        self.use('[page]\ntitle = "Duin- en Bollenstreek"\n')
+        self.assertEqual(config.page_title(), "Duin- en Bollenstreek")
+        self.use('[page]\ntitle = ""\n')
+        with self.assertRaisesRegex(ValueError, "title"):
+            config.page_title()
+
     def test_example_config_is_valid(self):
         example = config.REPO_ROOT / "config.example.toml"
         self.use(example.read_text(encoding="utf-8"))
@@ -97,12 +106,14 @@ class SourceSwitchServerTests(unittest.TestCase):
     def test_page_carries_sources_and_map_start(self):
         with patch.object(config, "enabled", side_effect=lambda name: name != "salinity"), patch.object(
             config, "map_start", return_value=([155000.0, 463000.0], 10),
-        ):
+        ), patch.object(config, "page_title", return_value="Duin- & Bollenstreek"):
             status, body = self.call("GET", "/")
         self.assertEqual(status, 200)
         page = body.decode()
         self.assertIn("&quot;salinity&quot;: false", page)
         self.assertIn('data-zoom="10"', page)
+        self.assertIn("<h1>Duin- &amp; Bollenstreek</h1>", page)
+        self.assertIn("<title>Duin- &amp; Bollenstreek | Hydrogeology explorer</title>", page)
         self.assertNotIn("52.26084998269849", page, "The configured map centre replaces the default.")
 
 
