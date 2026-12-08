@@ -4,6 +4,9 @@ import test_support  # noqa: F401  (must come first: selects test_config.toml)
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+import threading
+import time
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,6 +70,16 @@ class ConfigFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "zoom"):
             config.map_start()
 
+    def test_map_basemaps(self):
+        self.use("")
+        self.assertEqual(config.map_basemaps(), ["osm", "aerial", "satellite"])
+        self.use('[map]\nbasemaps = ["aerial", "osm"]\n')
+        self.assertEqual(config.map_basemaps(), ["aerial", "osm"])
+        for bad in ('[]', '["osm", "osm"]', '["google"]', '"osm"'):
+            self.use(f"[map]\nbasemaps = {bad}\n")
+            with self.assertRaisesRegex(ValueError, "basemaps"):
+                config.map_basemaps()
+
     def test_page_title(self):
         self.use("")
         self.assertEqual(config.page_title(), "Hydrogeological system analysis")
@@ -98,6 +111,25 @@ class SourceSwitchServerTests(unittest.TestCase):
                 status, _ = self.call("POST", "/api/heads", "{}")
             self.assertEqual(status, 200)
 
+    def test_status_lists_running_and_queued_work(self):
+        running, queued, done = (SimpleNamespace(done=lambda: False, running=lambda: True),
+                                 SimpleNamespace(done=lambda: False, running=lambda: False),
+                                 SimpleNamespace(done=lambda: True, running=lambda: False))
+        now = time.monotonic()
+        jobs = {
+            "a": webapp.Job(running, now, threading.Event(), webapp.job_label("/api/borehole", {"id": "BHR000000390869", "object_type": "BHR-G"}), now - 4),
+            "b": webapp.Job(queued, now, threading.Event(), webapp.job_label("/api/lhm-section", {"year": 2078}), now - 1),
+            "c": webapp.Job(done, now, threading.Event(), "finished", now - 9),
+        }
+        with patch.dict(webapp.JOBS, jobs, clear=True), patch.dict(webapp.WARM_UP, {"stage": "ready", "done": True}):
+            status, body = self.call("GET", "/api/status")
+        data = json.loads(body)
+        self.assertEqual((status, data["status"]), (200, "busy"))
+        self.assertEqual(data["running"], [{"label": "Borelog BHR-G BHR000000390869", "seconds": 4}])
+        self.assertEqual(data["queued"], [{"label": "LHM model section, year 2078", "seconds": 1}])
+        with patch.dict(webapp.JOBS, {}, clear=True), patch.dict(webapp.WARM_UP, {"stage": "ready", "done": True}):
+            self.assertEqual(json.loads(self.call("GET", "/api/status")[1])["status"], "idle")
+
     def test_section_needs_geotop_or_regis(self):
         with patch.object(config, "enabled", side_effect=lambda name: name not in {"geotop", "regis"}):
             status, _ = self.call("POST", "/api/section", "{}")
@@ -106,10 +138,13 @@ class SourceSwitchServerTests(unittest.TestCase):
     def test_page_carries_sources_and_map_start(self):
         with patch.object(config, "enabled", side_effect=lambda name: name != "salinity"), patch.object(
             config, "map_start", return_value=([155000.0, 463000.0], 10),
-        ), patch.object(config, "page_title", return_value="Duin- & Bollenstreek"):
+        ), patch.object(config, "page_title", return_value="Duin- & Bollenstreek"), patch.object(
+            config, "map_basemaps", return_value=["osm", "aerial"],
+        ):
             status, body = self.call("GET", "/")
         self.assertEqual(status, 200)
         page = body.decode()
+        self.assertIn('data-basemaps="[&quot;osm&quot;, &quot;aerial&quot;]"', page)
         self.assertIn("&quot;salinity&quot;: false", page)
         self.assertIn('data-zoom="10"', page)
         self.assertIn("<h1>Duin- &amp; Bollenstreek</h1>", page)

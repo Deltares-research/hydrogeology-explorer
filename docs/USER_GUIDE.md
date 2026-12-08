@@ -25,11 +25,27 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    the **Legend**, which lists only the data layers that are ticked. Drag a
    panel by its title bar to move it, and use its arrow button to fold it
    away; position and folded state are remembered in your browser (on a
-   narrow screen they start folded). The map layer control offers three
-   basemaps: **OpenStreetMap** (default),
-   **Aerial photo (PDOK, current)** (the national high-resolution orthophoto,
-   `Actueel_orthoHR`) and **Satellite (Esri World Imagery)**. The
-   **Profile location** map beside the section uses the same basemap.
+   narrow screen they start folded). In **Map layers**, the background maps
+   (AHN elevation, paleogeography) come first; below a line follow the
+   measurement layers (boreholes, heads, salinity). The basemaps are
+   **OpenStreetMap**, **Aerial photo (PDOK, current)** (the national
+   high-resolution orthophoto, `Actueel_orthoHR`) and **Satellite (Esri World
+   Imagery)**; `[map] basemaps` in `config.toml` chooses which are offered and
+   in which order (for example `basemaps = ["osm", "aerial"]`), the first being
+   shown at start. The **Profile location** map beside the section uses the
+   same basemap.
+   The cross-section has the same kind of panels: **Section layers** ticks what
+   is drawn over the model cells in the current view (borelogs, groundwater
+   screens and heads, salinity measurements, LHM flow lines, the Holocene cover
+   resistance strip, REGIS aquitard shading, AHN ground level), and its
+   **Legend** lists, per layer, what is drawn. Both are movable and foldable,
+   and the ticks are remembered in your browser.
+   A thin line along the top of the window shows the server's state: green
+   when it is live and idle, yellow while it works (also during start-up),
+   red when it does not respond. Hover it to see what the server is working
+   on and what is lined up, with how long each has been waiting. When it is
+   red, a message under it says the server has stopped or crashed: restart it
+   with `pixi run start` and reload the page.
    The manual **Reload/Load/Refresh cache** buttons are folded into a collapsed
    **Manual loading and caches** section under the analysis controls, since
    everything loads automatically; open it to force a reload, clear a disk
@@ -250,7 +266,7 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
     method, the same approach as `imod.visualize.streamfunction`); they are a
     qualitative flow-direction visualisation, not particle travel time, and do
     not represent flow perpendicular to the line. Toggle them off with
-    **Show streamlines**. Where BRO heads are also loaded, every loaded
+    **LHM flow lines** in the section's **Section layers** panel. Where BRO heads are also loaded, every loaded
     screen is drawn as a blue bar, exactly as in the lithology/stratigraphy
     section - including wells with several screens at different depths.
     Each screen with a median head gets the same glyph as in the lithology

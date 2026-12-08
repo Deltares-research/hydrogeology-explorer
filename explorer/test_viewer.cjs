@@ -53,7 +53,7 @@ async function main() {
   element("bottom").value = "-30";
   element("bore-buffer").value = "250";
   element("mode").value = "lithology";
-  element("lhm-streamlines").checked = true;
+  element("app-config").dataset.basemaps = '["osm","aerial"]';
   const timers = new Map(), requests = [], jobs = new Map(), jobBodies = new Map();
   let nextTimer = 0, mapCount = 0, complete = false, salinityMapError=false, nomenclatorError=false;
   const mapBounds={west:4.4,east:4.5,south:52.2,north:52.3};
@@ -96,10 +96,18 @@ async function main() {
       tileLayer:Object.assign((url,options)=>Object.assign(new Layer(),{url,options,opacity:options?.opacity??1}),
         {wms:(url,options)=>Object.assign(new Layer(),{url,options,wms:true,opacity:options?.opacity??1})}), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
       circleMarker:()=>new Layer(), marker:()=>new Layer(), divIcon:()=>({}),
-      control:{layers:()=>Object.assign(new Layer(),{getContainer:()=>new Element()})},
+      control:{layers:(base,overlays)=>{
+        const container=new Element();context.layerControl={base:Object.keys(base),overlays:Object.keys(overlays),container};
+        return Object.assign(new Layer(),{getContainer:()=>container});
+      }},
       DomEvent:{disableClickPropagation(){},disableScrollPropagation(){}},
     },
     async fetch(url, options) {
+      // The server-status line polls on its own; it is answered here and not counted as a data request.
+      if (url==="/api/status") {
+        if (context.serverDown) throw new TypeError("Failed to fetch");
+        return {ok:true,status:200,json:async()=>context.serverStatusFixture||{status:"idle",running:[],queued:[],warming_up:false,warm_up_stage:"ready",uptime_s:60}};
+      }
       assert.ok(mapCount>0, "The map must be created before any API request.");
       requests.push({url,options});
       if (options?.method==="POST") {
@@ -142,6 +150,11 @@ async function main() {
   const script=html.split("<script>")[1].split("</script>")[0];
   new vm.Script(script).runInContext(context);
   const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+  // The section's floating panels: legend labels, the offered layer keys, and ticking one.
+  const sectionLegendLabels=()=>JSON.parse(vm.runInContext("JSON.stringify(sectionLegendItems.map(([label])=>label))",context));
+  const sectionLayerBoxes=()=>vm.runInContext("sectionLayersPanel.body.children[0].children.map(label=>label.children[0])",context);
+  const sectionLayerKeys=()=>JSON.parse(JSON.stringify(sectionLayerBoxes().map(box=>box.dataset.layer)));
+  const toggleSectionLayer=key=>{const box=sectionLayerBoxes().find(b=>b.dataset.layer===key);box.checked=!box.checked;box.fire("change");};
   // tick(1000) is one background-job poll step; polling backs off from 150 ms to 1 s, so it
   // also fires those shorter poll delays (every other timer uses 0, 250 or 30000 ms).
   const isPollDelay=delay=>delay>0&&delay<1000&&delay!==250;
@@ -151,6 +164,35 @@ async function main() {
     await flush();
   };
   assert.equal(mapCount,1);
+  // Server status line: green when idle, yellow with the running/queued work, red when down.
+  await flush();
+  assert.equal(element("server-status").dataset.state,"live");
+  context.serverStatusFixture={status:"busy",running:[{label:"Borelog BHR-G BHR000000390869",seconds:3}],
+    queued:[{label:"AHN ground level along the line",seconds:1}],warming_up:false,warm_up_stage:"ready",uptime_s:600};
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"busy");
+  element("server-status").fire("mouseenter");
+  const busyText=element("server-status-detail").textContent;
+  assert.ok(busyText.includes("Working on:\n• Borelog BHR-G BHR000000390869 (3 s)")&&busyText.includes("Lined up:\n• AHN ground level"),
+    "Hovering the status line shows what the server is doing and what is lined up.");
+  element("server-status").fire("mouseleave");
+  context.serverDown=true;
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"busy","One failed check is not yet an outage.");
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"down");
+  assert.equal(element("server-status-alert").hidden,false);
+  assert.ok(element("server-status-alert").textContent.includes("crashed")&&element("server-status-alert").textContent.includes("pixi run start"));
+  context.serverDown=false;context.serverStatusFixture=null;
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"live");
+  assert.equal(element("server-status-alert").hidden,true);
+  // [map] basemaps chooses the basemaps; background maps come before the measurements, split by a line.
+  const control=JSON.parse(vm.runInContext("JSON.stringify({base:layerControl.base,overlays:layerControl.overlays,className:layerControl.container.className})",context));
+  assert.deepEqual(control.base,["OpenStreetMap","Aerial photo (PDOK, current)"],"Only the configured basemaps are offered.");
+  assert.deepEqual(control.overlays,["AHN elevation (PDOK)","Paleogeography (Vos et al.)","BRO borehole locations",
+    "Groundwater heads (2000-present)","Salinity measurement locations"]);
+  assert.equal(control.className,"layers-split-2","A line separates the two background maps from the measurements.");
   // The layer selection and legend float on the map; the legend lists only ticked layers.
   const mapPanels=vm.runInContext("map.getContainer().children",context);
   assert.deepEqual(JSON.parse(JSON.stringify(mapPanels.map(panel=>panel.id))),["map-layers-panel","map-legend-panel"]);
@@ -384,16 +426,27 @@ async function main() {
   assert.equal(uncomparedCircle.attributes.fill,"#cbd5e1",
     "A screen with no LHM layer at its depth gets a grey circle (nothing to compare).");
   assert.ok(uncomparedGlyph.children[0].textContent.includes("no LHM layer"));
-  const diffLegend=element("combined-chart").children[2];
-  assert.equal(diffLegend.children.length,3,"Head-difference legend must show low/neutral/high swatches.");
-  assert.ok(diffLegend.children[0].children[1].includes("LHM lower"));
-  assert.ok(diffLegend.children[2].children[1].includes("LHM higher"));
+  // The section legend floats on the chart, grouped per layer.
+  const lhmLegend=sectionLegendLabels();
+  const headsAt=lhmLegend.indexOf("Groundwater heads");
+  assert.ok(headsAt>=0,"The section legend has a heads group.");
+  assert.ok(lhmLegend[headsAt+2].includes("LHM lower")&&lhmLegend[headsAt+4].includes("LHM higher"),
+    "Head-difference legend must show low/neutral/high swatches.");
+  assert.ok(lhmLegend.includes("LHM flow lines"));
   assert.equal(element("lhm-head-comparison").children[0].children[1].children[0].textContent,"SYNTHETIC / 1");
-  element("lhm-streamlines").checked=false;element("lhm-streamlines").onchange();
+  // The Section layers panel offers this mode's layers; unticking flow lines removes them.
+  assert.deepEqual(sectionLayerKeys(),["heads","streamlines","regisShade","ahn"]);
+  toggleSectionLayer("streamlines");
   const afterToggle=element("combined-chart").children[0];
   assert.ok(!afterToggle.children.some(node=>node.attributes?.["data-source"]==="lhm-streamlines"),
-    "Unchecking Show streamlines must remove them from the section.");
-  element("lhm-streamlines").checked=true;element("lhm-streamlines").onchange();
+    "Unticking LHM flow lines must remove them from the section.");
+  assert.ok(!sectionLegendLabels().includes("LHM flow lines"),"The legend follows the ticked layers.");
+  toggleSectionLayer("heads");
+  assert.ok(!element("combined-chart").children[0].children.some(node=>node.attributes?.["data-source"]==="lhm-head-screens"),
+    "Unticking heads removes the screens from the section.");
+  assert.equal(element("lhm-head-comparison").children[0].children[1].children[0].textContent,"SYNTHETIC / 1",
+    "The head comparison table stays filled.");
+  toggleSectionLayer("heads");toggleSectionLayer("streamlines");
 
   const lhmRequestCountBefore=requests.filter(request=>request.url==="/api/lhm-section").length;
   context.lhmFixture={...context.lhmFixture,requested_year:2078,year:2078,
@@ -646,9 +699,12 @@ async function main() {
   assert.equal(salinityAquitardOverlay.children.length,3,"One shaded rect per sampled position for the aquitard layer.");
   assert.equal(salinityAquitardOverlay.attributes["pointer-events"],"none",
     "The shade must not block hovering the underlying chloride cells.");
-  assert.ok(element("combined-chart").children.some(node=>node.className==="legend"
-    &&node.children.some(item=>item.children[1]==="REGIS aquitard (shaded)")),
-    "The salinity legend must list the REGIS aquitard shade.");
+  assert.ok(sectionLegendLabels().includes("REGIS aquitard (shaded)"),"The salinity legend must list the REGIS aquitard shade.");
+  toggleSectionLayer("regisShade");
+  assert.ok(!element("combined-chart").children[0].children.some(node=>node.attributes?.["data-source"]==="regis-aquitard-overlay"),
+    "Unticking REGIS shading removes it from the salinity section.");
+  assert.ok(!sectionLegendLabels().includes("REGIS aquitard (shaded)"));
+  toggleSectionLayer("regisShade");
 
   element("mode").value="lhm";element("mode").onchange();
   const lhmOverlaySvg=element("combined-chart").children[0];
@@ -687,6 +743,32 @@ async function main() {
   assert.ok(sectionChildren.indexOf("model-cells")<sectionChildren.indexOf("ahn")&&
     sectionChildren.indexOf("ahn")<sectionChildren.indexOf("boreholes"),"Ground level lies over the cells, under the symbols.");
   assert.ok(vm.runInContext("ahnStatusText()",context).includes("loaded"));
+  assert.ok(sectionLegendLabels().includes("AHN ground level"),"The section legend lists the ground level.");
+  assert.deepEqual(sectionLayerKeys(),["boreholes","heads","cover","ahn"],"The geology section offers its own layers.");
+  toggleSectionLayer("ahn");
+  assert.ok(!sectionSvg().children.find(node=>node.attributes?.["data-source"]==="ahn").children.length,
+    "Unticking AHN ground level removes the line.");
+  assert.ok(!sectionLegendLabels().includes("AHN ground level"));
+  toggleSectionLayer("ahn");
+  // Boreholes within the observation distance get a T on the ground level, loaded or not.
+  vm.runInContext(`savedBoreReport=boreReport;boreReport={line_valid:true,buffer_m:250,locations:[
+      {id:"B1",object_type:"BHR-G",distance_m:250,offset_m:20},{id:"B2",object_type:"BHR-P",distance_m:750,offset_m:200},
+      {id:"B3",object_type:"BHR-G",distance_m:500,offset_m:400}],
+    boreholes:[{id:"B1",object_type:"BHR-G",distance_m:250,offset_m:20,nap_projectable:true,reference_elevation_m:1.5,
+      intervals:[{top_nap_m:1.5,bottom_nap_m:-3,lithology:"zand"}]}]};renderCombined();`,context);
+  const markers=JSON.parse(vm.runInContext("JSON.stringify(boreholeMarkers().map(m=>[m.id,m.surface,m.state]))",context));
+  assert.deepEqual(markers.map(([id,surface])=>[id,surface]),[["B1",1.5],["B2",-1]],
+    "A loaded NAP log stands on its own surface; an unloaded one on the AHN ground level; one beyond the distance has none.");
+  assert.ok(markers[1][2].includes("not loaded"));
+  const tees=sectionSvg().children.find(node=>node.attributes?.["data-source"]==="boreholes").children
+    .filter(node=>node.attributes?.["data-borehole-marker"]);
+  assert.equal(tees.length,2,"Each borehole within the distance is marked with a T.");
+  assert.ok(element("combined-status").textContent.includes("2 boreholes within 250 m"));
+  toggleSectionLayer("boreholes");
+  assert.ok(!sectionSvg().children.find(node=>node.attributes?.["data-source"]==="boreholes").children.length,
+    "Unticking borelogs also hides the T markers.");
+  toggleSectionLayer("boreholes");
+  vm.runInContext("boreReport=savedBoreReport;",context);
   vm.runInContext("ahnProfile=null;renderCombined();",context);
   assert.ok(cellText(0,0).includes("6: sand"));
   assert.ok(cellText(0,0).includes("stratigraphic unit 4050: Synthetic stratigraphic unit"));

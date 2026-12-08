@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import html
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -130,9 +131,55 @@ class Job:
     future: Future[tuple[int, dict]]
     last_access: float
     cancel: threading.Event
+    label: str = ""
+    submitted: float = 0.0
 
 
 JOBS: dict[str, Job] = {}
+STARTED = time.monotonic()
+# What each background request does, for the page's server-status line.
+JOB_LABELS = {
+    "/api/section": "Geology section (GeoTOP, REGIS)",
+    "/api/borehole": "Borelog",
+    "/api/locations": "Borehole locations for the map",
+    "/api/head-locations": "Groundwater wells for the map",
+    "/api/heads": "Groundwater heads along the line",
+    "/api/head-cache/refresh": "Refreshing the head cache",
+    "/api/geology-cache/refresh": "Refreshing the borehole/geology cache",
+    "/api/nomenclator/refresh": "Loading the DINOloket nomenclator",
+    "/api/salinity": "Salinity section (NHI chloride)",
+    "/api/salinity-locations": "Salinity measurement locations for the map",
+    "/api/lhm-section": "LHM model section",
+    "/api/lhm-cache/refresh": "Refreshing the LHM cache",
+    "/api/ahn-profile": "AHN ground level along the line",
+}
+
+
+def job_label(path: str, payload: dict) -> str:
+    label = JOB_LABELS.get(path, path)
+    if path == "/api/borehole" and isinstance(payload.get("id"), str):
+        label += f" {payload.get('object_type', '')} {payload['id']}".rstrip()
+    elif path == "/api/lhm-section" and isinstance(payload.get("year"), int):
+        label += f", year {payload['year']}"
+    return label
+
+
+def server_status() -> dict:
+    """What the server is doing: running and queued background requests, and warm-up."""
+    now = time.monotonic()
+    with JOB_LOCK:
+        pending = [(job.future.running(), job.label, now - job.submitted)
+                   for job in JOBS.values() if not job.future.done()]
+    running = [{"label": label, "seconds": round(age)} for active, label, age in pending if active]
+    queued = [{"label": label, "seconds": round(age)} for active, label, age in pending if not active]
+    warming = not WARM_UP["done"]
+    return {
+        "status": "busy" if running or queued or warming else "idle",
+        "running": sorted(running, key=lambda job: -job["seconds"]),
+        "queued": sorted(queued, key=lambda job: -job["seconds"]),
+        "warming_up": warming, "warm_up_stage": WARM_UP["stage"],
+        "uptime_s": round(now - STARTED),
+    }
 
 
 def run_query(
@@ -229,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 status, result = job.future.result()
                 self.send_json(status, result)
+        elif self.path == "/api/status":
+            self.send_json(200, server_status())
         elif self.path == "/api/config":
             lon, lat = importlib.import_module("geology_section").TO_WGS.transform(92841, 475148)
             self.send_json(200, {"center": [lat, lon], **config.summary()})
@@ -237,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
             # The page reads which data sources are switched on from #app-config.
             sources = json.dumps({name: config.enabled(name) for name in config.SOURCES})
             body = body.replace(b'data-sources="{}"', b'data-sources="' + sources.replace('"', "&quot;").encode() + b'"', 1)
+            basemaps = json.dumps(config.map_basemaps())
+            body = body.replace(b'data-basemaps="null"', b'data-basemaps="' + basemaps.replace('"', "&quot;").encode() + b'"', 1)
             # ... and where the map opens ([map] in config.toml).
             (x, y), zoom = config.map_start()
             # pyproj directly: importing geology_section here would hold the page until the slow
@@ -342,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 cancel = threading.Event()
                 future = pool.submit(run_query, self.path, readers[self.path], payload, cancel)
-                JOBS[identifier] = Job(future, now, cancel)
+                JOBS[identifier] = Job(future, now, cancel, job_label(self.path, payload), now)
             self.send_json(202, {"job_id": identifier, "status": "queued"})
             return
         if not ANALYSIS_LOCK.acquire(blocking=False):
@@ -365,6 +416,9 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=config.settings().get("server", {}).get("port", 8765))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
+    # A crash inside a native library (GDAL, HDF5, lxml, ...) ends the process without a Python
+    # traceback; faulthandler still writes every thread's stack to the log.
+    faulthandler.enable(all_threads=True)
     # On Windows SO_REUSEADDR lets a second server bind a port that is already in use, after
     # which a stale older instance can keep answering requests. Fail loudly instead.
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"

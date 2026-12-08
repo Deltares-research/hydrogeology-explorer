@@ -14,6 +14,7 @@ import numpy as np
 import xarray as xr
 import geopandas as gpd
 import pandas as pd
+from pyproj import CRS
 from shapely.geometry import LineString, box
 
 import borelogs
@@ -105,6 +106,19 @@ class BorelogTests(unittest.TestCase):
                 self.assertFalse(records[0]["nap_projectable"])
                 self.assertIsNone(records[0]["intervals"][0]["top_nap_m"])
                 self.assertTrue(records[0]["warnings"])
+                json.dumps(records, allow_nan=False)
+
+    def test_datum_on_the_collection_as_geost_05_returns_it(self):
+        # geost >= 0.5 has no vertical_datum header column; the datum is a CRS on the collection.
+        for crs, projectable in [(CRS.from_epsg(5709), True), (CRS.from_user_input("Unknown_height_system_(meters)"), False),
+                                 (None, False)]:
+            collection = borehole_collection()
+            collection.header = collection.header.drop(columns=["vertical_datum"])
+            collection.vertical_datum = crs
+            with self.subTest(datum=getattr(crs, "name", None)):
+                records, _ = borelogs.normalize_collection(collection, "BHR-GT", self.line, 250)
+                self.assertEqual(records[0]["nap_projectable"], projectable)
+                self.assertEqual(records[0]["intervals"][0]["top_nap_m"], 2.0 if projectable else None)
                 json.dumps(records, allow_nan=False)
 
     def test_invalid_depths_overlap_and_geological_schema(self):

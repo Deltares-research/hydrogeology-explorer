@@ -66,6 +66,9 @@ ahn = true           # AHN ground-level elevation as a map layer (internet, PDOK
 # Where the map opens: RD New coordinates (m) and Leaflet zoom level (5-19).
 center_rd = [92841, 475148]
 zoom = 13
+# Basemaps offered in the Map layers panel, in this order (the first is shown at start):
+# osm (OpenStreetMap), aerial (PDOK aerial photo), satellite (Esri World Imagery).
+basemaps = ["osm", "aerial", "satellite"]
 
 [page]
 # The heading of the page and the browser tab, e.g. the project or region.

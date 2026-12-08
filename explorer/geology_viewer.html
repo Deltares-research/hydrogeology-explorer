@@ -78,6 +78,17 @@
     .map-legend-list .swatch.square { border-radius: 2px; border: 1px solid rgba(0,0,0,.25); }
     .map-legend-list .swatch.line { height: 3px; border-radius: 0; }
     .map-legend-list .legend-heading { font-weight: 600; margin-top: 4px; }
+    .map-legend-list .legend-line { display: inline-block; vertical-align: middle; margin-right: 5px; }
+    /* Map layers: background maps (AHN, paleogeography) above a line, measurements below it. */
+    .layers-split-1 .leaflet-control-layers-overlays > label:nth-child(2),
+    .layers-split-2 .leaflet-control-layers-overlays > label:nth-child(3) {
+      border-top: 1px solid #d6e1e4; margin-top: 5px; padding-top: 5px; }
+    /* The section's own floating panels (layers, legend) sit on the chart like the map's. */
+    .section-frame { position: relative; }
+    .section-frame .map-panel-body { max-height: 240px; }
+    .section-layer-list { display: grid; gap: 3px; }
+    .section-layer-list label { margin: 0; font-size: 12px; font-weight: normal; display: flex; gap: 5px; align-items: center; }
+    .section-layer-list input { padding: 0; margin: 0; }
     .paleo-controls { display: grid; gap: 6px; min-width: 220px; }
     .paleo-controls label { margin: 0; font-size: 12px; }
     .paleo-controls input[type=range] { width: 100%; padding: 0; }
@@ -98,10 +109,25 @@
     [hidden] { display: none !important; }
     @media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } main { padding: 12px; } #map { height: 360px; } }
     @media (max-width: 700px) { .section-layout { grid-template-columns: 1fr; } .locator { position: static; grid-row: 1; } #section-map { height: 160px; } }
+    /* Server status: a thin line along the top of the window (green live, yellow busy, red
+       not responding); hovering it shows what the server is doing. */
+    .server-status { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 3000; background: #94a3b8; cursor: help; }
+    .server-status::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; }
+    .server-status[data-state="live"] { background: #16a34a; }
+    .server-status[data-state="busy"] { background: #eab308; }
+    .server-status[data-state="down"] { background: #dc2626; }
+    .server-status-detail { position: fixed; top: 10px; right: 12px; z-index: 3001; max-width: min(460px, calc(100vw - 24px));
+      background: #fff; border: 1px solid #aac0c7; border-radius: 8px; box-shadow: 0 2px 10px rgba(15,23,42,.25);
+      padding: 8px 12px; font-size: 13px; white-space: pre-line; pointer-events: none; }
+    .server-status-alert { position: fixed; top: 4px; left: 0; right: 0; z-index: 2999; background: #fef2f2; color: #991b1b;
+      border-bottom: 1px solid #fca5a5; padding: 6px 16px; font-size: 14px; text-align: center; }
   </style>
 </head>
 <body>
-<div id="app-config" data-sources="{}" hidden></div>
+<div id="app-config" data-sources="{}" data-basemaps="null" hidden></div>
+<div id="server-status" class="server-status" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></div>
+<div id="server-status-detail" class="server-status-detail" hidden></div>
+<div id="server-status-alert" class="server-status-alert" role="alert" hidden></div>
 <header>
   <h1>Hydrogeological system analysis</h1>
   <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography + AHN</p>
@@ -188,7 +214,6 @@
         <select id="lhm-year"><option value="2020">2020</option></select>
         <label for="lhm-colour">LHM colour by</label>
         <select id="lhm-colour"><option value="chloride_g_l">Chloride (g/L)</option><option value="head_fresh">Freshwater head</option><option value="head">Head</option></select>
-        <label><input id="lhm-streamlines" type="checkbox" checked> Show streamlines</label>
         <button id="lhm-play" disabled title="Steps through every LHM year from 2020 onwards (with its sea level) for the current line, loading missing years first, and loops until stopped.">Play years as movie</button>
         <label for="lhm-frame-ms">Frame time</label>
         <select id="lhm-frame-ms"><option value="800">0.8 s</option><option value="1500" selected>1.5 s</option><option value="3000">3 s</option></select>
@@ -202,7 +227,10 @@
     </div>
     <p id="section-cursor" class="muted section-cursor" aria-live="off">Move over the section to inspect a position.</p>
     <div class="section-layout">
-      <div id="combined-chart"></div>
+      <div>
+        <div id="section-frame" class="section-frame"><div id="combined-chart"></div></div>
+        <div id="combined-notes"></div>
+      </div>
       <div id="section-tooltip" role="tooltip" hidden></div>
       <aside class="locator">
         <h3>Profile location</h3>
@@ -358,15 +386,21 @@ let sectionView=null, sectionPointer=null, miniMap=null, miniLine=null, miniPoin
 // miniViewKey is the line + horizontal section extent the map was last fitted to.
 let miniSyncing=false, miniViewKey="";
 // Basemaps for the main map's layer control; the profile-location map uses the same choice.
-const BASEMAPS={
-  "OpenStreetMap":["https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+// [map] basemaps in config.toml chooses which are offered (keys osm, aerial, satellite); the
+// first one offered is shown at start.
+const ALL_BASEMAPS=[
+  ["osm","OpenStreetMap","https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}],
-  "Aerial photo (PDOK, current)":["https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg",
+  ["aerial","Aerial photo (PDOK, current)","https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg",
     {maxZoom:19,maxNativeZoom:19,attribution:'Aerial photo &copy; <a href="https://www.pdok.nl/">PDOK</a> / Beeldmateriaal Nederland'}],
-  "Satellite (Esri World Imagery)":["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  ["satellite","Satellite (Esri World Imagery)","https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     {maxZoom:19,maxNativeZoom:18,attribution:"Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS user community"}],
-};
-let currentBasemap="OpenStreetMap", miniBasemap=null;
+];
+const BASEMAP_KEYS=(()=>{try{return JSON.parse($("app-config")?.dataset?.basemaps||"null");}catch{return null;}})();
+const BASEMAPS=Object.fromEntries((Array.isArray(BASEMAP_KEYS)&&BASEMAP_KEYS.length
+  ?BASEMAP_KEYS.map(key=>ALL_BASEMAPS.find(([k])=>k===key)).filter(Boolean):ALL_BASEMAPS)
+  .map(([,name,url,options])=>[name,[url,options]]));
+let currentBasemap=Object.keys(BASEMAPS)[0]||"OpenStreetMap", miniBasemap=null;
 function basemapLayer(name) {
   const [url,options]=BASEMAPS[name];
   return L.tileLayer(url,options);
@@ -584,7 +618,10 @@ function chartFrame(target,title,section=report) {
   svg.append(svgElement("text",{x:585,y:410,"text-anchor":"middle","font-size":13},"Distance from A (km)"));
   svg.append(svgElement("text",{transform:"translate(16 190) rotate(-90)","text-anchor":"middle","font-size":13},"Elevation (m NAP)"));
   parent.append(svg);
-  return {svg,px,py,parent,view};
+  // Explanations go under the chart (#combined-notes), so the floating panels only cover the plot.
+  const notes=target==="combined-chart"&&$("combined-notes")||parent;
+  if(notes!==parent)notes.replaceChildren();
+  return {svg,px,py,parent:notes,view};
 }
 function hideSectionPointer() {
   if(sectionPointer&&map)map.removeLayer(sectionPointer);
@@ -960,8 +997,83 @@ function renderSectionPlaceholder() {
   svg.append(svgElement("text",{x:585,y:410,"text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Distance from A (km)"));
   svg.append(svgElement("text",{transform:"translate(16 190) rotate(-90)","text-anchor":"middle","font-size":13,fill:"#94a3b8"},"Elevation (m NAP)"));
   parent.replaceChildren(svg);
+  $("combined-notes")?.replaceChildren();
+  sectionLegendGroups=[];renderSectionPanels($("mode").value);
+}
+// What the section draws over the model cells, ticked in its floating "Section layers" panel
+// (remembered in this browser). Each layer lists the section modes it belongs to.
+const SECTION_LAYERS=[
+  {key:"boreholes",label:"BRO borelogs",modes:["lithology","stratigraphy"],source:"boreholes"},
+  {key:"heads",label:"Groundwater screens and heads",modes:["lithology","stratigraphy","lhm"],source:"heads"},
+  {key:"salinity",label:"Salinity measurements",modes:["salinity"],source:"salinity"},
+  {key:"streamlines",label:"LHM flow lines",modes:["lhm"],source:"lhm"},
+  {key:"cover",label:"Holocene cover resistance (strip)",modes:["lithology","stratigraphy"],source:"geotop"},
+  {key:"regisShade",label:"REGIS aquitard shading",modes:["salinity","lhm"],source:"regis"},
+  {key:"ahn",label:"AHN ground level",modes:["lithology","stratigraphy","salinity","lhm"],source:"ahn"},
+];
+const sectionLayers=(()=>{try{return JSON.parse(localStorage.getItem("section-layers")||"{}")||{};}catch{return {};}})();
+const sectionLayerOn=key=>sectionLayers[key]!==false;
+function setSectionLayer(key,on) {
+  sectionLayers[key]=on;
+  try{localStorage.setItem("section-layers",JSON.stringify(sectionLayers));}catch{}
+  renderCombined();
+}
+// Legend entries collected while the section is drawn: [label, colour, shape, style], grouped
+// under a heading per layer; shown in the section's floating Legend panel.
+// Groups are listed model first, then the overlays, whatever order they are drawn in.
+let sectionLayersPanel=null,sectionLegendPanel=null,sectionLegendItems=[],sectionLegendGroups=[];
+const SECTION_LEGEND_ORDER=[/^(Model|NHI chloride|LHM \d)/,/^Uncertainty/,/^(BRO borelogs|Salinity measurements)/,
+  /^Groundwater heads/,/^LHM flow lines/,/^AHN/,/^Holocene/,/^REGIS shading/];
+function sectionLegend(heading,entries) {
+  if(!entries.length)return;
+  const rank=SECTION_LEGEND_ORDER.findIndex(pattern=>pattern.test(heading));
+  sectionLegendGroups.push({heading,entries,rank:rank<0?SECTION_LEGEND_ORDER.length:rank});
+}
+function renderSectionPanels(mode) {
+  const frame=$("section-frame");
+  if(!frame||typeof L==="undefined"||!map)return;
+  if(!sectionLayersPanel){
+    sectionLayersPanel=mapPanel("section-layers-panel","Section layers",{right:10,top:10},frame);
+    sectionLegendPanel=mapPanel("section-legend-panel","Legend",{left:80,bottom:50},frame);
+  }
+  const list=document.createElement("div");list.className="section-layer-list";
+  for(const layer of SECTION_LAYERS.filter(entry=>entry.modes.includes(mode)&&sourceOn(entry.source))){
+    const label=document.createElement("label"),box=document.createElement("input");
+    box.type="checkbox";box.checked=sectionLayerOn(layer.key);box.dataset.layer=layer.key;
+    box.addEventListener("change",()=>setSectionLayer(layer.key,box.checked));
+    label.append(box,document.createTextNode(layer.label));list.append(label);
+  }
+  sectionLayersPanel.body.replaceChildren(list);
+  sectionLegendItems=[...sectionLegendGroups].sort((a,b)=>a.rank-b.rank)
+    .flatMap(group=>[[group.heading,null,"heading"],...group.entries]);
+  sectionLegendPanel.body.replaceChildren(sectionLegendItems.length?legendList(sectionLegendItems,"square")
+    :text("span","Nothing is drawn yet.","muted"));
+}
+// Ground level at a distance along the line from the AHN profile (nearest sample with data).
+function ahnElevationAt(distance) {
+  if(ahnProfile?.status!=="ok")return null;
+  const {elevation,spacing_m:spacing}=ahnProfile,centre=Math.round(distance/spacing);
+  for(let step=0;step<=20;step++)for(const i of [centre-step,centre+step])
+    if(i>=0&&i<elevation.length&&elevation[i]!==null)return elevation[i];
+  return null;
+}
+// The boreholes within the observation distance, with where their T stands and their log state.
+function boreholeMarkers() {
+  if(!boreReport?.line_valid)return [];
+  const buffer=boreReport.buffer_m??Number($("bore-buffer").value);
+  return (boreReport.locations||[]).filter(location=>location.offset_m!==null&&location.distance_m!==null&&location.offset_m<=buffer)
+    .map(location=>{
+      const index=boreReport.boreholes.findIndex(b=>b.id===location.id&&b.object_type===location.object_type);
+      const log=index>=0?boreReport.boreholes[index]:null;
+      const surface=log?.nap_projectable?log.reference_elevation_m:ahnElevationAt(location.distance_m);
+      const state=!log?(boreholeAutoFailedIds.has(boreholeKey(location))?"log could not be loaded":"log not loaded (yet)")
+        :log.nap_projectable?`log loaded, surface ${log.reference_elevation_m} m NAP`
+        :"log loaded, no NAP elevation (depth only, see the borelog panel); T placed on AHN ground level";
+      return {...location,index,state,surface};
+    }).filter(marker=>Number.isFinite(marker.surface));
 }
 function renderCombined() {
+  sectionLegendGroups=[];
   const section=sectionData();
   $("salinity-controls").hidden=$("mode").value!=="salinity";
   $("lhm-controls").hidden=$("mode").value!=="lhm";
@@ -972,12 +1084,9 @@ function renderCombined() {
     "Hydrogeological section with groundwater screens and median heads",section);
   const defs=svgElement("defs"),clip=svgElement("clipPath",{id:"section-clip"});
   clip.append(svgElement("rect",{x:70,y:20,width:1030,height:340}));defs.append(clip);svg.append(defs);
-  if(mode==="salinity"){
-    renderSalinitySection({svg,px,py,parent,view},section);renderAhnProfile(svg,px,py,parent,view);
-    wireSectionPointer(svg,view,section);renderLocator(section);return;
-  }
-  if(mode==="lhm"){
-    renderLhmSection({svg,px,py,parent,view},section);renderAhnProfile(svg,px,py,parent,view);
+  if(mode==="salinity"||mode==="lhm"){
+    (mode==="salinity"?renderSalinitySection:renderLhmSection)({svg,px,py,parent,view},section);
+    renderAhnProfile(svg,px,py,view);renderSectionPanels(mode);
     wireSectionPointer(svg,view,section);renderLocator(section);return;
   }
   const entries=new Map(),layers={};
@@ -1030,8 +1139,10 @@ function renderCombined() {
   }
   if(ctx)cellImage.setAttribute("href",canvas.toDataURL());
   const resistanceSamples=geotop?.cover_resistance?.resistance?.samples;
-  if(resistanceSamples){
+  if(resistanceSamples&&sectionLayerOn("cover")){
     const finite=resistanceSamples.filter(Number.isFinite),max=finite.length?Math.max(...finite):0;
+    if(max>0)sectionLegend("Holocene cover resistance (strip)",[["Low","rgba(31,78,121,.15)"],
+      [`High (${hydraulicNumber(max)} d)`,"rgba(31,78,121,.90)"],["Unavailable","#e2e8ee"]]);
     const strip=svgElement("g",{"data-source":"cover-resistance-profile"});
     report.distance.forEach((d,i)=>{
       const value=resistanceSamples[i],[left,right]=cellEdges(i);
@@ -1044,7 +1155,10 @@ function renderCombined() {
     svg.append(svgElement("text",{x:64,y:16,"text-anchor":"end","font-size":10,fill:"#475569"},"c (d)"));
   }
   let visible=0;
-  if(boreReport)boreReport.boreholes.forEach((record,index)=>record.intervals.forEach(interval=>{
+  const showBores=sectionLayerOn("boreholes"),showHeads=sectionLayerOn("heads");
+  // Borelogs without an NAP reference (often BHR-P soil borings) cannot be placed in m NAP.
+  const withoutNap=(boreReport?.boreholes||[]).filter(record=>!record.intervals.some(interval=>interval.top_nap_m!==null)).length;
+  if(boreReport&&showBores)boreReport.boreholes.forEach((record,index)=>record.intervals.forEach(interval=>{
     if(interval.top_nap_m===null||interval.bottom_nap_m===null)return;
     const upper=Math.min(section.top,interval.top_nap_m),lower=Math.max(section.bottom,interval.bottom_nap_m);
     if(upper<=lower)return;
@@ -1055,10 +1169,25 @@ function renderCombined() {
     rect.addEventListener("click",()=>{selectBore(index);$("bore-results").scrollIntoView({behavior:"smooth",block:"start"});});
     layers.boreholes.append(rect);visible++;
   }));
+  // Every borehole within the observation distance gets a thin black T standing on the ground
+  // level (its own NAP surface when known, else AHN), also when its log is not loaded (yet) or
+  // has no NAP elevation, so the section shows where the boreholes are.
+  const markers=showBores?boreholeMarkers():[];
+  for(const marker of markers){
+    const x=px(marker.distance_m),y=py(marker.surface);
+    const tee=svgElement("g",{"data-borehole-marker":marker.id,stroke:"#111827","stroke-width":1.2,fill:"none",
+      style:marker.index>=0?"cursor:pointer":""});
+    tee.append(svgElement("title",{},`BRO ${marker.id} (${marker.object_type}) | ${marker.offset_m.toFixed(0)} m off-line | ${marker.state}`));
+    tee.append(svgElement("line",{x1:x,x2:x,y1:y,y2:y-14}),svgElement("line",{x1:x-5,x2:x+5,y1:y-14,y2:y-14}));
+    // A wider transparent stroke makes the thin T easy to hover.
+    tee.append(svgElement("line",{x1:x,x2:x,y1:y,y2:y-14,stroke:"transparent","stroke-width":8}));
+    if(marker.index>=0)tee.addEventListener("click",()=>{selectBore(marker.index);$("bore-results").scrollIntoView({behavior:"smooth",block:"start"});});
+    layers.boreholes.append(tee);
+  }
   let headCount=0;
   const medians=(headReport?.filters||[]).map(record=>record.median_m_nap).filter(Number.isFinite);
   const headMin=medians.length?Math.min(...medians):0,headMax=medians.length?Math.max(...medians):0;
-  for(const record of headReport?.filters||[]){
+  for(const record of showHeads?headReport?.filters||[]:[]){
     if(record.screen_mid_m_nap===null||record.median_m_nap===null)continue;
     layers.heads.append(headGlyph(px,py,record,{colour:headColour(record.median_m_nap,headMin,headMax),
       label:`h=${record.median_m_nap.toFixed(2)} m`,
@@ -1066,14 +1195,16 @@ function renderCombined() {
     if(record.distance_m>=view.left&&record.distance_m<=view.right&&record.screen_top_m_nap>=view.bottom&&record.screen_bottom_m_nap<=view.top)headCount++;
   }
   // Ground level over the model cells, under the borehole and head symbols.
-  renderAhnProfile(layers.ahn,px,py,parent,view);
-  legend(parent,Array.from(entries));
-  if(visible)legend(parent,[["BRO observed sand","#efc451"],["BRO observed clay","#6fa76a"],["BRO observed peat","#8a593b"],["BRO observed loam","#b4b578"],["BRO observed gravel","#d17678"],["BRO other / unclassified","#b9c3c8"]]);
-  if(medians.length)legend(parent,[[`Median head low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`Median head high (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)],["Monitoring screen","#1261a0"]]);
+  renderAhnProfile(layers.ahn,px,py,view);
+  sectionLegend(mode==="lithology"?"Model lithology (REGIS, GeoTOP)":"Model units (REGIS, GeoTOP)",Array.from(entries));
+  if(markers.length&&!visible)sectionLegend("BRO borelogs",[["Borehole location (T)","#111827","line",{width:1.2}]]);
+  if(visible)sectionLegend("BRO borelogs",[["Borehole location (T)","#111827","line",{width:1.2}],["Sand","#efc451"],["Clay","#6fa76a"],["Peat","#8a593b"],["Loam","#b4b578"],["Gravel","#d17678"],["Other / unclassified","#b9c3c8"]]);
+  if(showHeads&&medians.length)sectionLegend("Groundwater heads (median)",[[`Low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax),"circle"],[`High (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax),"circle"],["Monitoring screen","#1261a0","line",{width:5}]]);
+  renderSectionPanels(mode);
   $("combined-status").textContent=[
     regis?.status==="ok"?"REGIS loaded":"REGIS not loaded / unavailable",
     geotop?.status==="ok"?"GeoTOP loaded":"GeoTOP not loaded / unavailable",
-    boreReport?`${boreReport.boreholes.length} observed borelogs; ${visible} NAP intervals visible`:"Borelogs not loaded",
+    boreReport?`${showBores?`${markers.length} boreholes within ${boreReport.buffer_m??$("bore-buffer").value} m; `:""}${boreReport.boreholes.length} observed borelogs${withoutNap?` (${withoutNap} without NAP elevation, not drawn)`:""}; ${visible} NAP intervals visible${showBores?"":" (layer switched off)"}`:"Borelogs not loaded",
     headReport?`${headReport.filters.length} groundwater filters; ${headCount} screens visible`:"Heads not loaded",
     ahnStatusText(),
   ].filter(Boolean).join(" | ");
@@ -1128,13 +1259,8 @@ const percentileStyles=[
   {key:"p50",colour:"#111827",dash:"",width:1.5,label:"p50 solid (black)"},
 ];
 function salinityOverlayLegend(parent,threshold) {
-  const node=document.createElement("div");node.className="legend";
-  for(const style of percentileStyles){
-    const item=document.createElement("span"),sample=svgElement("svg",{width:42,height:16,"aria-hidden":"true"});
-    sample.append(svgElement("line",{x1:1,x2:40,y1:8,y2:8,stroke:style.colour,"stroke-width":style.width,"stroke-dasharray":style.dash}));
-    item.append(sample,document.createTextNode(`${style.label}: ${threshold} g/L boundary`));node.append(item);
-  }
-  parent.append(node);
+  sectionLegend(`Uncertainty at ${threshold} g/L`,percentileStyles.map(style=>
+    [`${style.label} boundary`,style.colour,"line",{width:style.width,dash:style.dash}]));
   parent.append(text("p",`Diagonal hatching: p25 < ${threshold} <= p75 g/L (threshold-sensitive area). Red crosshatching: crossed percentile order. Grey dots: incomplete percentiles. Boundaries follow shared cell edges only; no line is drawn against missing data or the model edge. Coincident styles can overlap; absence of a boundary means no resolved crossing, not zero uncertainty.`,"muted"));
 }
 function renderSalinitySection({svg,px,py,parent},section) {
@@ -1185,10 +1311,11 @@ function renderSalinitySection({svg,px,py,parent},section) {
       }
     }
   }
-  const regisOverlayEntries=renderRegisOverlay(svg,px,py,section);
+  const regisOverlayEntries=sectionLayerOn("regisShade")?renderRegisOverlay(svg,px,py,section):[];
   const observations=svgElement("g",{"data-source":"salinity-observations","clip-path":"url(#section-clip)"});svg.append(observations);
   const records=salinityReport?.measurements.status==="ok"?salinityReport.measurements.records:[];
-  for(const record of records){
+  const showRecords=sectionLayerOn("salinity");
+  for(const record of showRecords?records:[]){
     const x=px(record.distance_m),y=py(record.z_m_nap),colour=salinityColour(record.chloride_g_l);
     const glyph=svgElement("g",{"data-salinity-record":record.id});
     glyph.append(svgElement("title",{},`${record.location} | ${record.typecode} (${record.kind}) | Cl=${record.chloride_g_l.toPrecision(4)} g/L (${record.value_field}) | z=${record.z_m_nap} m NAP | ${record.offset_m.toFixed(0)} m off-line | ${salinityRecordDateRange(record)} | n=${salinityRecordCount(record)??"unknown"}`));
@@ -1199,8 +1326,10 @@ function renderSalinitySection({svg,px,py,parent},section) {
       :svgElement("path",{d:`M${x} ${y-5}l5 5 -5 5 -5 -5Z`,fill:colour,stroke:"#182c3a","stroke-width":1.2}));
     observations.append(glyph);
   }
-  legend(parent,salinityClasses.map(([,label,colour])=>[label,colour]).concat([["No model data","#d6dde0"]]).concat(regisOverlayEntries));
+  sectionLegend(`NHI chloride (${percentile})`,salinityClasses.map(([,label,colour])=>[label,colour]).concat([["No model data","#d6dde0"]]));
   if(combined&&model?.status==="ok")salinityOverlayLegend(parent,threshold);
+  if(showRecords&&records.length)sectionLegend("Salinity measurements (fill = chloride)",[["Analysis (ANA median)","#182c3a","circle"],["Geophysical estimate","#182c3a","outline"],["Source screen","#182c3a","line",{width:4}]]);
+  sectionLegend("REGIS shading",regisOverlayEntries);
   parent.append(text("p","Circle: analysis (ANA median). Diamond: geophysical chloride estimate (source typecode in tooltip). Vertical bars show valid source screen intervals. Historical/off-line records are not independent model validation. A light shade over the chloride values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.","muted"));
   $("combined-status").textContent=salinityReport
     ?`NHI chloride: ${model.status} | ${combined?`p50 + p25/p50/p75 boundaries at ${threshold} g/L`:percentile} | ${records.length} projected source records within ${salinityReport.buffer_m} m | units g/L`
@@ -1221,7 +1350,6 @@ function renderLhmSection({svg,px,py,parent,view},section) {
   if(!lhmReport||lhmReport.status!=="ok"){
     $("combined-status").textContent=lhmReport?`LHM model: ${lhmReport.error}`:"LHM model is not loaded. Use Load LHM model.";
     $("combined-status").className=lhmReport?"error":"muted";
-    legend(parent,[]);
     return;
   }
   const variable=$("lhm-colour").value||"chloride_g_l";
@@ -1244,11 +1372,12 @@ function renderLhmSection({svg,px,py,parent,view},section) {
       layer.append(rect);
     });
   });
-  const regisOverlayEntries=renderRegisOverlay(svg,px,py,section);
+  const regisOverlayEntries=sectionLayerOn("regisShade")?renderRegisOverlay(svg,px,py,section):[];
   svg.append(svgElement("text",{x:80,y:40,"font-size":16,"font-weight":"bold",fill:"#0f172a",stroke:"white",
     "stroke-width":4,"paint-order":"stroke","pointer-events":"none","data-source":"lhm-year-label"},
     `LHM ${lhmReport.year} | ${seaLevelText(lhmReport)}${lhmMovie.playing?" | movie":""}`));
-  if($("lhm-streamlines").checked&&lhmReport.streamlines.length){
+  const showStreamlines=sectionLayerOn("streamlines")&&lhmReport.streamlines.length>0,showHeads=sectionLayerOn("heads");
+  if(showStreamlines){
     const stream=svgElement("g",{"data-source":"lhm-streamlines","clip-path":"url(#section-clip)","pointer-events":"none",
       fill:"none",stroke:"#1f2937","stroke-width":1,"stroke-opacity":.6});
     for(const path of lhmReport.streamlines){
@@ -1257,8 +1386,10 @@ function renderLhmSection({svg,px,py,parent,view},section) {
     }
     svg.append(stream);
   }
-  const screens=svgElement("g",{"data-source":"lhm-head-screens","clip-path":"url(#section-clip)"});svg.append(screens);
-  const comparison=svgElement("g",{"data-source":"lhm-head-comparison","clip-path":"url(#section-clip)"});svg.append(comparison);
+  // The head comparison table is always filled; the screens and glyphs follow the Section layers tick box.
+  const screens=svgElement("g",{"data-source":"lhm-head-screens","clip-path":"url(#section-clip)"});
+  const comparison=svgElement("g",{"data-source":"lhm-head-comparison","clip-path":"url(#section-clip)"});
+  if(showHeads)svg.append(screens,comparison);
   const comparisons=[],glyphs=[];
   for(const filter of headReport?.filters||[]){
     if(filter.screen_mid_m_nap===null)continue;
@@ -1295,14 +1426,17 @@ function renderLhmSection({svg,px,py,parent,view},section) {
     }));
   }
   renderLhmHeadComparisonTable(comparisons);
-  const screenLegend=(headReport?.filters||[]).some(f=>f.screen_mid_m_nap!==null)?[["Monitoring screen","#1261a0"]]:[];
-  legend(parent,(variable==="chloride_g_l"?salinityClasses.map(([,label,colour])=>[label,colour]):
-    [[`Low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`High (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)]]).concat(regisOverlayEntries,screenLegend));
-  if(maxAbsDifference>0)legend(parent,[
-    [`LHM lower (-${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(-maxAbsDifference,maxAbsDifference)],
-    ["LHM \u2248 BRO (0 m)",headDifferenceColour(0,maxAbsDifference)],
-    [`LHM higher (+${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(maxAbsDifference,maxAbsDifference)],
-  ]);
+  const variableLabel=$("lhm-colour").selectedOptions?.[0]?.textContent||variable;
+  sectionLegend(`LHM ${lhmReport.year}: ${variableLabel}`,variable==="chloride_g_l"?salinityClasses.map(([,label,colour])=>[label,colour]):
+    [[`Low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`High (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)]]);
+  if(showStreamlines)sectionLegend("LHM flow lines",[["Flow direction (stream function)","#1f2937","line",{width:1}]]);
+  const hasScreens=(headReport?.filters||[]).some(f=>f.screen_mid_m_nap!==null);
+  if(showHeads&&hasScreens)sectionLegend("Groundwater heads",[["Monitoring screen","#1261a0","line",{width:5}]].concat(maxAbsDifference>0?[
+    [`LHM lower (-${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(-maxAbsDifference,maxAbsDifference),"circle"],
+    ["LHM \u2248 BRO (0 m)",headDifferenceColour(0,maxAbsDifference),"circle"],
+    [`LHM higher (+${maxAbsDifference.toFixed(2)} m)`,headDifferenceColour(maxAbsDifference,maxAbsDifference),"circle"],
+  ]:[]).concat(glyphs.some(g=>!g.compared)?[["No LHM layer to compare","#cbd5e1","circle"]]:[]));
+  sectionLegend("REGIS shading",regisOverlayEntries);
   parent.append(text("p",`LHM ${lhmReport.year} fresh-salt model run (LHM4.1-ZZ V35kpslr transient scenario). Streamlines (thin lines) show flow direction from a projected-flux stream function, not particle travel time or flow perpendicular to the line. Every loaded BRO screen is shown as a blue bar, as in the lithology/stratigraphy section. As in the lithology section, a circle marks each screen's midpoint and a dashed line leads to a diamond at its BRO median head; here the circle's colour is the difference between the nearest LHM layer's head and that median (\u0394, red = LHM higher, blue = LHM lower, white \u2248 no difference). Grey circles have no LHM layer at that depth/position to compare against. A light shade over the LHM values marks REGIS aquitard and complex/unclassified layers, from the loaded geology section, without hiding the underlying values.`,"muted"));
   $("combined-status").textContent=`LHM ${lhmReport.year}: ${lhmReport.layers.length} layers visible | ${lhmReport.streamlines.length} streamline(s) | colour by ${variable}${lhmReport.from_cache?" | reused from disk cache":""}`;
   $("combined-status").className="muted";
@@ -1458,8 +1592,8 @@ function loadAhnOnce() {
   }
   return ahnPromise;
 }
-function renderAhnProfile(svg,px,py,parent,view) {
-  if(ahnProfile?.status!=="ok")return;
+function renderAhnProfile(svg,px,py,view) {
+  if(ahnProfile?.status!=="ok"||!sectionLayerOn("ahn"))return;
   const {distance,elevation}=ahnProfile;
   // Gaps where AHN has no data (buildings, water); only the visible stretch is drawn.
   let path="",open=false;
@@ -1472,7 +1606,7 @@ function renderAhnProfile(svg,px,py,parent,view) {
   const line=svgElement("path",{d:path,fill:"none",stroke:AHN_SECTION_COLOUR,"stroke-width":1.6,"stroke-linejoin":"round",
     "clip-path":"url(#section-clip)","data-source":"ahn-ground-level","pointer-events":"none"});
   svg.append(line);
-  legend(parent,[[`AHN ground level (DTM, averaged per ${ahnProfile.resolution_m} m; ${ahnProfile.minimum} to ${ahnProfile.maximum} m NAP)`,AHN_SECTION_COLOUR]]);
+  sectionLegend("AHN ground level",[[`DTM per ${ahnProfile.resolution_m} m (${ahnProfile.minimum} to ${ahnProfile.maximum} m NAP)`,AHN_SECTION_COLOUR,"line",{width:2}]]);
 }
 function ahnStatusText() {
   if(!sourceOn("ahn"))return null;
@@ -1572,7 +1706,7 @@ async function loadLhmOnly() {
 }
 $("load-lhm").onclick=loadLhmOnly;
 $("download-lhm").onclick=()=>downloadJSON(lhmReport,"lhm-section.json");
-for(const id of ["lhm-colour","lhm-streamlines"])$(id).onchange=renderCombined;
+$("lhm-colour").onchange=renderCombined;
 $("lhm-year").onchange=()=>{
   stopLhmMovie();
   const cached=lhmYearReports.get(Number($("lhm-year").value));
@@ -1679,20 +1813,32 @@ function renderMapLegend() {
   const body=mapLegendPanel?.body;if(!body)return;
   const entries=mapLegendEntries();
   if(!entries.length){body.replaceChildren(text("span","No data layers shown. Tick one under Map layers.","muted"));return;}
+  body.replaceChildren(legendList(entries));
+}
+// The legend list of a floating panel (map and section). Entries are [label, colour, shape,
+// style]; shapes: circle (default), outline, square, line, heading. A line with a style
+// {width, dash} is drawn as a sample stroke.
+function legendList(entries,defaultShape="circle") {
   const list=document.createElement("div");list.className="map-legend-list";
-  for(const [label,colour,shape="circle"] of entries){
+  for(const [label,colour,shape=defaultShape,style] of entries){
     if(shape==="heading"){list.append(text("span",label,"legend-heading"));continue;}
-    const item=document.createElement("span"),swatch=document.createElement("i");
+    const item=document.createElement("span");
+    if(shape==="line"&&style){
+      const sample=svgElement("svg",{width:26,height:10,"aria-hidden":"true",class:"legend-line"});
+      sample.append(svgElement("line",{x1:1,x2:25,y1:5,y2:5,stroke:colour,"stroke-width":style.width||2,"stroke-dasharray":style.dash||""}));
+      item.append(sample,document.createTextNode(label));list.append(item);continue;
+    }
+    const swatch=document.createElement("i");
     swatch.className=`swatch${shape==="square"||shape==="line"?` ${shape}`:""}`;
     if(shape==="outline")swatch.style.border=`2px solid ${colour}`;else swatch.style.backgroundColor=colour;
     item.append(swatch,document.createTextNode(label));list.append(item);
   }
-  body.replaceChildren(list);
+  return list;
 }
 // A panel floating on the map: drag it by its title bar, fold it with its button. Position and
 // folded state are remembered in this browser (when storage is available).
-function mapPanel(id,title,corner) {
-  const container=map.getContainer();
+function mapPanel(id,title,corner,container=map.getContainer()) {
+  const onMap=container===map.getContainer();
   const panel=document.createElement("div"),head=document.createElement("div"),body=document.createElement("div");
   const toggle=document.createElement("button");toggle.type="button";
   panel.id=id;head.className="map-panel-head";body.className="map-panel-body";
@@ -1725,7 +1871,8 @@ function mapPanel(id,title,corner) {
   head.addEventListener("pointermove",event=>{if(drag?.id===event.pointerId)place(event.clientX-drag.dx,event.clientY-drag.dy);});
   const stop=event=>{if(drag?.id!==event.pointerId)return;drag=null;head.releasePointerCapture(event.pointerId);save();};
   head.addEventListener("pointerup",stop);head.addEventListener("pointercancel",stop);
-  map.on("resize",()=>{if(Number.isFinite(state.x))place(state.x,state.y);});
+  const replace=()=>{if(Number.isFinite(state.x))place(state.x,state.y);};
+  if(onMap)map.on("resize",replace);else globalThis.addEventListener?.("resize",replace);
   return {panel,body};
 }
 let mapLegendPanel=null;
@@ -2265,6 +2412,54 @@ async function autoLoadNext(generation) {
     }
   }finally{autoLoadRunning=false;}
 }
+// Server status line: /api/status every 2 s (10 s while the tab is hidden). Two failed checks
+// in a row mean the server is down (stopped or crashed); it then keeps checking every 3 s.
+const serverStatus={state:"checking",data:null,failures:0,timer:null,since:Date.now()};
+function serverStatusText() {
+  const {state,data}=serverStatus;
+  if(state==="down")return "Server not responding.\nThe explorer server has stopped or crashed and needs restarting: run  pixi run start  (in the repository folder), then reload this page.";
+  if(state==="checking"||!data)return "Checking the server...";
+  const job=entry=>`• ${entry.label} (${entry.seconds} s)`;
+  const lines=[state==="busy"?"Server live, busy.":"Server live, idle."];
+  if(data.warming_up)lines.push(`Starting up: ${data.warm_up_stage}.`);
+  if(data.running.length)lines.push(`Working on:\n${data.running.map(job).join("\n")}`);
+  if(data.queued.length)lines.push(`Lined up:\n${data.queued.map(job).join("\n")}`);
+  if(state==="live")lines.push("Nothing running or lined up.");
+  lines.push(`Up for ${Math.round(data.uptime_s/60)} min.`);
+  return lines.join("\n");
+}
+function renderServerStatus() {
+  const bar=$("server-status"),text=serverStatusText();
+  bar.dataset.state=serverStatus.state;
+  bar.setAttribute("aria-label",`Server status: ${text.split("\n")[0]}`);
+  if(!$("server-status-detail").hidden)$("server-status-detail").textContent=text;
+  const alert=$("server-status-alert");
+  alert.hidden=serverStatus.state!=="down";
+  if(!alert.hidden)alert.textContent="The explorer server is not responding: it has stopped or crashed. Restart it (pixi run start) and reload this page.";
+}
+async function pollServerStatus() {
+  clearTimeout(serverStatus.timer);
+  try{
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
+    const response=await fetch("/api/status",{cache:"no-store",signal:controller.signal}).finally(()=>clearTimeout(timeout));
+    if(response.status!==200)throw new Error(`HTTP ${response.status}`);
+    serverStatus.data=await response.json();serverStatus.failures=0;
+    serverStatus.state=serverStatus.data.status==="busy"?"busy":"live";
+  }catch{
+    serverStatus.failures++;
+    if(serverStatus.failures>=2)serverStatus.state="down";
+  }
+  renderServerStatus();
+  const delay=serverStatus.state==="down"?3000:globalThis.document?.hidden?10000:2000;
+  serverStatus.timer=setTimeout(pollServerStatus,delay);
+}
+{
+  const bar=$("server-status"),detail=$("server-status-detail");
+  const show=()=>{detail.hidden=false;detail.textContent=serverStatusText();};
+  const hide=()=>{detail.hidden=true;};
+  bar.addEventListener("mouseenter",show);bar.addEventListener("mouseleave",hide);
+  bar.addEventListener("focus",show);bar.addEventListener("blur",hide);
+}
 function applySourceSwitches() {
   const hide=(ids,source)=>{if(!sourceOn(source))for(const id of ids)if($(id))$(id).hidden=true;};
   hide(["load-bores"],"boreholes");hide(["load-heads","refresh-head-cache"],"heads");
@@ -2304,10 +2499,12 @@ $("download").onclick=()=>{
     map.on("baselayerchange",event=>{currentBasemap=event.name;syncMiniBasemap();});
     drawn=L.polyline([],{color:"#087c89",weight:4}).addTo(map);markers=L.layerGroup().addTo(map);
     boreMarkers=L.layerGroup();headMarkers=L.layerGroup();salinityMarkers=L.layerGroup();
-    const overlays={};
-    if(sourceOn("boreholes"))overlays["BRO borehole locations"]=boreMarkers;
-    if(sourceOn("heads"))overlays["Groundwater heads (2000-present)"]=headMarkers;
-    if(sourceOn("salinity"))overlays["Salinity measurement locations"]=salinityMarkers;
+    // Background maps (AHN, paleogeography) first, then a line, then the measurement layers
+    // (Leaflet lists overlays in insertion order).
+    const overlays={},measurements={};
+    if(sourceOn("boreholes"))measurements["BRO borehole locations"]=boreMarkers;
+    if(sourceOn("heads"))measurements["Groundwater heads (2000-present)"]=headMarkers;
+    if(sourceOn("salinity"))measurements["Salinity measurement locations"]=salinityMarkers;
     if(sourceOn("ahn")){
       // Over the basemap (zIndex within the tile pane), under the paleogeography.
       ahnLayer=L.tileLayer.wms(AHN_WMS,{layers:"dtm_05m",styles:"",format:"image/png",transparent:true,
@@ -2320,7 +2517,11 @@ $("download").onclick=()=>{
       const pane=map.createPane?.("paleo");if(pane)pane.style.zIndex="250";
       paleoGroup=L.layerGroup();overlays["Paleogeography (Vos et al.)"]=paleoGroup;
     }
+    const backgroundCount=Object.keys(overlays).length;
+    Object.assign(overlays,measurements);
     const layerControl=L.control.layers(baseLayers,overlays,{collapsed:false}).addTo(map);
+    const controlContainer=layerControl.getContainer();
+    if(backgroundCount&&Object.keys(measurements).length)controlContainer.className=`${controlContainer.className||""} layers-split-${backgroundCount}`.trim();
     // The layer selection and the legend float on the map, draggable and foldable.
     mapPanel("map-layers-panel","Map layers",{right:10,top:10}).body.append(layerControl.getContainer());
     mapLegendPanel=mapPanel("map-legend-panel","Legend",{left:10,bottom:10});
@@ -2377,6 +2578,7 @@ $("download").onclick=()=>{
     map.on("moveend",()=>queueSalinityLocations());
     setBusy(false);
     queueLocations();
+    pollServerStatus();
   }catch(error){setStatus(error.message,true);for(const id of ["undo","clear","example","analyze","load-bores","load-heads","load-salinity","load-lhm","refresh-head-cache","refresh-geology-cache","refresh-lhm-cache","load-nomenclator"])$(id).disabled=true;}
 })();
 </script>

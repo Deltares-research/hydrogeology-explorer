@@ -28,6 +28,9 @@ MAX_MAP_TILES = 64
 # area, so visiting a new region does not wait on each tile one at a time; kept modest to
 # avoid triggering BRO rate limiting, matching the existing per-well metadata concurrency.
 MAX_PARALLEL_LOCATION_REQUESTS = 4
+# Cache namespace for normalised borelogs. "-2": logs cached before the geost 0.5 datum fix were
+# all stored without NAP elevations, so they are fetched again.
+BOREHOLE_CACHE = "borehole-log-2"
 SOIL_FIELDS = {"BHR-G": "soilNameNEN5104", "BHR-GT": "geotechnicalSoilName", "BHR-P": "standardSoilName"}
 
 
@@ -322,6 +325,19 @@ def finite_number(value: object) -> float | None:
     return numeric if np.isfinite(numeric) else None
 
 
+def collection_datum_name(datum: object) -> str | None:
+    """'NAP' for an NAP height CRS (EPSG:5709), else the datum's name; None when absent."""
+    if datum is None:
+        return None
+    try:
+        if datum.to_epsg() == 5709:
+            return "NAP"
+    except AttributeError:
+        pass
+    name = str(getattr(datum, "name", datum))
+    return "NAP" if name.strip().upper() in {"NAP", "NAP HEIGHT"} else name
+
+
 def normalize_collection(collection, object_type: str, line: LineString, buffer: float) -> tuple[list[dict], list[str]]:
     """Convert the verified GeoST header/data schema to explicit depth and NAP intervals."""
     header, data = collection.header, collection.data
@@ -335,6 +351,9 @@ def normalize_collection(collection, object_type: str, line: LineString, buffer:
         raise ValueError(f"Unrecognised BRO header columns: {list(header.columns)}")
     soil_field = SOIL_FIELDS[object_type]
     has_data = data is not None and not data.empty
+    # geost >= 0.5 moves the BRO verticalDatum off the header onto the collection, as a pyproj
+    # CRS ("NAP height", EPSG:5709; "Unknown height system" when BRO gives none).
+    collection_datum = collection_datum_name(getattr(collection, "vertical_datum", None))
     if has_data and not {"nr", "top", "bottom", soil_field}.issubset(data.columns):
         raise ValueError(f"Unrecognised {object_type} interval columns: {list(data.columns)}")
     for _, row in header.iterrows():
@@ -348,7 +367,7 @@ def normalize_collection(collection, object_type: str, line: LineString, buffer:
         if offset > buffer:
             continue
         raw_datum = row.get("vertical_datum")
-        datum = str(raw_datum) if pd.notna(raw_datum) else None
+        datum = str(raw_datum) if raw_datum is not None and pd.notna(raw_datum) else collection_datum
         surface = finite_number(row.get("surface"))
         nap = datum is not None and datum.upper() == "NAP" and surface is not None
         record_warnings = []
@@ -407,7 +426,7 @@ def retrieve_borehole(payload: dict) -> dict:
     if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not np.isfinite(buffer) or not 25 <= buffer <= 500:
         raise ValueError("Borehole search buffer must be between 25 and 500 metres.")
     key = json.dumps([object_type, identifier])
-    cached, retrieved, generation = geology_cache.load("borehole-log", key)
+    cached, retrieved, generation = geology_cache.load(BOREHOLE_CACHE, key)
     from_cache = cached is not None
     if cached is None:
         collection = read_collection(object_type, identifier)
@@ -416,7 +435,7 @@ def retrieve_borehole(payload: dict) -> dict:
             raise ValueError("The requested borehole is not in this transect corridor.")
         cached = {"borehole": records[0], "warnings": warnings}
         retrieved = datetime.now(timezone.utc).isoformat()
-        geology_cache.store("borehole-log", key, cached, retrieved, generation)
+        geology_cache.store(BOREHOLE_CACHE, key, cached, retrieved, generation)
     if not isinstance(cached, dict) or not isinstance(cached.get("borehole"), dict):
         raise ValueError("Invalid cached borehole log. Refresh the borehole/geology cache.")
     record = cached["borehole"]

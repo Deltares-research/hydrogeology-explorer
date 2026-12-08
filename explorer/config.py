@@ -140,6 +140,18 @@ def map_start() -> tuple[list[float], int]:
     return [float(center[0]), float(center[1])], zoom
 
 
+BASEMAPS = ("osm", "aerial", "satellite")
+
+
+def map_basemaps() -> list[str]:
+    """[map] basemaps: which basemaps the map offers, in order (the first is shown at start)."""
+    chosen = settings().get("map", {}).get("basemaps", list(BASEMAPS))
+    if (not isinstance(chosen, list) or not chosen or any(key not in BASEMAPS for key in chosen)
+            or len(set(chosen)) != len(chosen)):
+        raise ValueError(f"[map] basemaps must be a non-empty list from {', '.join(BASEMAPS)}, without repeats.")
+    return chosen
+
+
 DEFAULT_TITLE = "Hydrogeological system analysis"
 
 
