@@ -1013,7 +1013,7 @@ function renderCombined() {
     if(record.screen_mid_m_nap===null||record.median_m_nap===null)continue;
     layers.heads.append(headGlyph(px,py,record,{colour:headColour(record.median_m_nap,headMin,headMax),
       label:`h=${record.median_m_nap.toFixed(2)} m`,
-      title:`${record.id} | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`}));
+      title:`${record.id} (${headSource(record)}) | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`}));
     if(record.distance_m>=view.left&&record.distance_m<=view.right&&record.screen_top_m_nap>=view.bottom&&record.screen_bottom_m_nap<=view.top)headCount++;
   }
   legend(parent,Array.from(entries));
@@ -1570,6 +1570,8 @@ function renderHeadLocations() {
   }
   for(const records of wells.values()){
     const record=records[0],underReview=records.some(filter=>filter.under_review);
+    // DINO-only wells (no BRO well) get their own colour; BRO wells stay blue.
+    const dinoOnly=records.every(filter=>filter.source==="dino"&&filter.well_id===filter.dino_nr);
     const createPopup=()=>{
       const popup=document.createElement("div");
       popup.append(text("strong",record.well_id));
@@ -1577,7 +1579,9 @@ function renderHeadLocations() {
       if(record.location_retrieved_at)popup.append(text("p",`Location retrieved: ${record.location_retrieved_at}. Cached until manually refreshed.`,"muted"));
       for(const tube of records){
         const filter=loaded.get(tube.id);
-        popup.append(text("p",`Filter ${tube.tube_nr}: dossier coverage ${tube.first_date} to ${tube.last_date}.`,"muted"));
+        popup.append(text("p",tube.source==="dino"
+          ?`Filter ${tube.tube_nr}: DINOloket archive series ${tube.first_date} to ${tube.last_date} (DINO ${tube.dino_nr}; not in a BRO level dossier).`
+          :`Filter ${tube.tube_nr}: dossier coverage ${tube.first_date} to ${tube.last_date}.${tube.dino_nr?` Earlier years from the DINOloket archive (DINO ${tube.dino_nr}) where available.`:""}`,"muted"));
         if(tube.metadata_retrieved_at)popup.append(text("p",`Availability metadata retrieved: ${tube.metadata_retrieved_at}.`,"muted"));
         if(filter)popup.append(text("p",filter.median_m_nap===null?"No usable recent measurements.":`Median head: ${filter.median_m_nap.toFixed(2)} m NAP; ${filter.count} measurements.`));
         if(filter?.retrieved_at)popup.append(text("p",`Head series downloaded: ${filter.retrieved_at}${filter.from_cache?" (disk cache)":""}.`,"muted"));
@@ -1590,16 +1594,23 @@ function renderHeadLocations() {
       return popup;
     };
     L.circleMarker([record.latitude,record.longitude],{renderer:boreRenderer,radius:6,
-      color:underReview?"#b45309":"#fff",weight:1.5,fillColor:"#1261a0",fillOpacity:.9,bubblingMouseEvents:false})
-      .bindTooltip(()=>text("span",`${record.well_id} / ${records.length} filter(s) with heads since 2000${underReview?" / under review":""}`))
+      color:underReview?"#b45309":"#fff",weight:1.5,fillColor:dinoOnly?"#7c3aed":"#1261a0",fillOpacity:.9,bubblingMouseEvents:false})
+      .bindTooltip(()=>text("span",`${record.well_id} / ${records.length} filter(s) with heads since 2000${dinoOnly?" / DINO archive only":records.some(filter=>filter.source==="dino")?" / partly DINO archive":""}${underReview?" / under review":""}`))
       .bindPopup(createPopup).addTo(headMarkers);
   }
-  $("map-head-status").textContent=`${data.locations.length} groundwater filters in the visible area have BRO dossier coverage overlapping 2000-present. ${headReport?.filters.length||0} near-line series loaded.${data.failures.length?" Location inventory is incomplete; see search details.":""}`;
+  const dinoCount=data.locations.filter(record=>record.source==="dino").length;
+  $("map-head-status").textContent=`${data.locations.length} groundwater filters in the visible area have heads overlapping 2000-present (${data.locations.length-dinoCount} BRO dossiers, ${dinoCount} DINOloket archive only; purple markers are wells only in DINO). ${headReport?.filters.length||0} near-line series loaded.${data.failures.length?" Location inventory is incomplete; see search details.":""}`;
   $("map-head-status").className=data.status==="ok"?"muted":"warning";
   const details=$("map-head-sources");details.replaceChildren();
-  details.append(text("p",`${data.source} | retrieved ${data.created} | ${data.searched_wells} wells checked | EPSG:28992`));
+  details.append(text("p",`${data.source} | retrieved ${data.created} | ${data.searched_wells} BRO wells checked${data.searched_dino_wells?` | ${data.searched_dino_wells} DINO wells checked`:""} | EPSG:28992`));
   data.warnings.forEach(w=>details.append(text("p",w,"muted")));
   data.failures.forEach(f=>details.append(text("p",`${f.id}: ${f.error}`,"error")));
+}
+// "BRO", "DINO" or "BRO + DINO" (counts per source when a BRO series is extended with DINO).
+function headSource(record) {
+  const counts=record.source_counts||{};
+  if(record.source==="dino")return `DINO ${record.dino_nr}`;
+  return counts.DINO?`BRO (${counts.BRO||0}) + DINO ${record.dino_nr} (${counts.DINO})`:"BRO";
 }
 function renderHeads() {
   const data=headReport;$("head-results").hidden=false;
@@ -1609,8 +1620,8 @@ function renderHeads() {
   data.flow.summary.forEach(paragraph=>flow.append(text("p",paragraph)));
   data.flow.warnings.forEach(warning=>flow.append(text("p",warning,"warning")));
   const value=number=>number===null?"Unavailable":number.toFixed(2);
-  table("head-table",["Well / filter","Distance / offset (m)","Screen bottom to top (m NAP)","Median head (m NAP)","Used / downloaded","Actual measurement coverage (UTC)","Quality qualifiers"],
-    data.filters.map(record=>[record.id,`${record.distance_m.toFixed(0)} / ${record.offset_m.toFixed(0)}`,
+  table("head-table",["Well / filter","Source","Distance / offset (m)","Screen bottom to top (m NAP)","Median head (m NAP)","Used / downloaded","Actual measurement coverage (UTC)","Quality qualifiers"],
+    data.filters.map(record=>[record.id,headSource(record),`${record.distance_m.toFixed(0)} / ${record.offset_m.toFixed(0)}`,
       `${value(record.screen_bottom_m_nap)} to ${value(record.screen_top_m_nap)}`,value(record.median_m_nap),
       `${record.count} / ${record.downloaded_count}`,`${record.first_measurement||"None"} to ${record.last_measurement||"None"}`,
       Object.entries(record.qualifier_counts).map(([key,count])=>`${key}: ${count}`).join("; ")]));

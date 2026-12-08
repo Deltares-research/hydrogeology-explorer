@@ -8,6 +8,8 @@ from functools import lru_cache
 import json
 import logging
 
+import config
+import dino_heads
 import head_cache
 from job_control import JobCancelled, check_cancelled, current_event
 import hydropandas as hpd
@@ -131,7 +133,8 @@ def well_tubes(identifier: str, retrieval_day: str) -> tuple[list[dict], list[di
 
 def well_tile(session: requests.Session, tile: tuple) -> list[dict]:
     key = json.dumps(tile)
-    cached, _, generation = head_cache.load("well-tile", key)
+    # "well-tile-2": entries carry the NITG (DINO) code that links a BRO well to the DINO archive.
+    cached, _, generation = head_cache.load("well-tile-2", key)
     if cached is not None:
         if not isinstance(cached, list):
             raise ValueError("Invalid cached well locations. Refresh the BRO head cache.")
@@ -145,11 +148,25 @@ def well_tile(session: requests.Session, tile: tuple) -> list[dict]:
     )
     response.raise_for_status()
     found, _ = parse_characteristics(response.content, "GMW")
+    codes = nitg_codes(response.content)
     retrieved = datetime.now(timezone.utc).isoformat()
     for well in found:
         well["location_retrieved_at"] = retrieved
-    head_cache.store("well-tile", key, found, retrieved, generation)
+        well["nitg_code"] = codes.get(well["id"])
+    head_cache.store("well-tile-2", key, found, retrieved, generation)
     return found
+
+
+def nitg_codes(content: bytes) -> dict[str, str]:
+    """BRO well ID -> NITG code (the DINO number of wells that existed before BRO)."""
+    root = etree.fromstring(content, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    codes = {}
+    for document in root.xpath("//*[local-name()='dispatchDocument']"):
+        identifier = document.xpath(".//*[local-name()='broId']/text()")
+        code = document.xpath(".//*[local-name()='nitgCode']/text()")
+        if identifier and code and code[0].strip():
+            codes[identifier[0].strip()] = code[0].strip()
+    return codes
 
 
 def search_recent_locations(
@@ -158,6 +175,9 @@ def search_recent_locations(
 ) -> dict:
     """Search wells, then GLD period metadata; never download observations here."""
     wells, failures = {}, []
+    # Every BRO well found in the searched tiles, also outside the extent/corridor, keyed by
+    # NITG code: a DINO well is the same well as a BRO well with its DINO number as NITG code.
+    by_nitg = {}
     xmin, ymin, xmax, ymax = bbox
     aligned = tuple(float(value) for value in (
         np.floor(xmin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M, np.floor(ymin / MAP_TILE_SIZE_M) * MAP_TILE_SIZE_M,
@@ -188,6 +208,8 @@ def search_recent_locations(
             tile = futures[future]
             try:
                 for well in future.result():
+                    if well.get("nitg_code"):
+                        by_nitg[well["nitg_code"]] = well
                     x, y = well["x_rd"], well["y_rd"]
                     if not (xmin <= x <= xmax and ymin <= y <= ymax):
                         continue
@@ -218,7 +240,7 @@ def search_recent_locations(
                 failures.extend(errors)
                 for tube in tubes:
                     locations.append({
-                        **well, **tube, "well_id": well["id"], "id": f'{well["id"]}_{tube["tube_nr"]}',
+                        **well, **tube, "well_id": well["id"], "id": f'{well["id"]}_{tube["tube_nr"]}', "source": "bro",
                         "under_review": well["under_review"] is True or any(
                             dossier["under_review"] is True for dossier in tube["dossiers"]
                         ),
@@ -230,6 +252,9 @@ def search_recent_locations(
             except Exception as error:
                 LOGGER.exception("BRO groundwater metadata failed for %s", well["id"])
                 failures.append({"id": well["id"], "error": f"{type(error).__name__}: {error}"})
+    dino_searched = 0
+    if config.enabled("dino_heads"):
+        dino_searched = add_dino_locations(tiles, bbox, line, buffer, by_nitg, locations, failures)
     locations.sort(key=lambda location: (location["well_id"], location["tube_nr"]))
     warnings = [
         "Map availability is based on BRO dossier observation-period metadata overlapping 2000-present, "
@@ -240,6 +265,13 @@ def search_recent_locations(
         "including across server restarts. They may be outdated; per-location retrieval times are exported. "
         "Failed metadata lookups are retried, not cached.",
     ]
+    if config.enabled("dino_heads"):
+        warnings.append(
+            "DINOloket archive series (source dino) are added for filters without a BRO level dossier "
+            "overlapping 2000-present, matched to BRO wells by NITG code. Their availability comes from "
+            "DINO's per-tube measurement-period metadata (no measurements are downloaded for the map). "
+            "Where a BRO dossier exists, its DINO archive (dino_nr) fills only the years before BRO's first measurement."
+        )
     if tiles_truncated:
         warnings.append(
             "The visible map extent needed more area tiles than the BRO search limit allows; "
@@ -251,9 +283,85 @@ def search_recent_locations(
         "source": GM, "created": datetime.now(timezone.utc).isoformat(),
         "period_start": START.isoformat(), "period_end": datetime.now(timezone.utc).isoformat(),
         "crs": "EPSG:28992", "locations": locations, "failures": failures,
-        "searched_wells": len(wells), "tiles_truncated": tiles_truncated,
+        "searched_wells": len(wells), "searched_dino_wells": dino_searched, "tiles_truncated": tiles_truncated,
         "warnings": warnings,
     }
+
+
+def add_dino_locations(
+    tiles: list, bbox: tuple, line: LineString | None, buffer: float | None,
+    by_nitg: dict, locations: list, failures: list,
+) -> int:
+    """Add DINO archive filters that BRO lacks; link the DINO archive to BRO filters it extends.
+
+    Metadata only, as for BRO: DINO's details service gives each tube's measurement period.
+    A DINO well matched to a BRO well (by NITG code) takes the BRO well ID and coordinates, so its
+    filters group, compare and display with the BRO ones. A BRO filter with a recent dossier only
+    records its DINO number; its archive is downloaded with its series (Load heads).
+    """
+    xmin, ymin, xmax, ymax = bbox
+    cancel = current_event()
+    found = {}
+
+    def fetch(tile):
+        check_cancelled(cancel)
+        return dino_heads.dino_tile(tile)
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_LOCATION_REQUESTS) as executor:
+        futures = {executor.submit(fetch, tile): tile for tile in tiles}
+        for future in as_completed(futures):
+            try:
+                for well in future.result():
+                    found[well["dino_nr"]] = well
+            except JobCancelled:
+                raise
+            except Exception as error:
+                LOGGER.exception("DINO groundwater location search failed for %s", futures[future])
+                failures.append({"id": f"DINO {futures[future]}", "error": f"{type(error).__name__}: {error}"})
+    candidates = {}
+    for number, well in found.items():
+        bro = by_nitg.get(number)
+        x, y = (bro["x_rd"], bro["y_rd"]) if bro else (well["x_rd"], well["y_rd"])
+        point = Point(x, y)
+        if not (xmin <= x <= xmax and ymin <= y <= ymax) or (
+            line is not None and buffer is not None and line.distance(point) > buffer
+        ):
+            continue
+        longitude, latitude = TO_WGS.transform(x, y)
+        candidates[number] = {
+            "id": bro["id"] if bro else number, "object_type": "GMW" if bro else "DINO",
+            "x_rd": x, "y_rd": y, "longitude": longitude, "latitude": latitude,
+            "under_review": bro["under_review"] is True if bro else False,
+            "location_retrieved_at": bro.get("location_retrieved_at") if bro else None,
+            "distance_m": float(line.project(point)) if line is not None else None,
+            "offset_m": float(line.distance(point)) if line is not None else None,
+        }
+    if not candidates:
+        return len(found)
+    check_cancelled(cancel)
+    try:
+        details = dino_heads.well_details(list(candidates))
+    except Exception as error:
+        LOGGER.exception("DINO well details failed")
+        failures.append({"id": "DINO well details", "error": f"{type(error).__name__}: {error}"})
+        return len(found)
+    recent_bro = {(location["well_id"], location["tube_nr"]): location for location in locations}
+    retrieved = datetime.now(timezone.utc).isoformat()
+    for number, base in candidates.items():
+        for tube in details.get(number, []):
+            if not dino_heads.recent(tube):
+                continue
+            linked = recent_bro.get((base["id"], tube["tube_nr"]))
+            if linked is not None:
+                linked["dino_nr"] = number
+                continue
+            locations.append({
+                **base, "well_id": base["id"], "id": f'{base["id"]}_{tube["tube_nr"]}', "tube_nr": tube["tube_nr"],
+                "source": "dino", "dino_nr": number, "dossiers": [],
+                "first_date": tube["first_date"], "last_date": tube["last_date"],
+                "metadata_retrieved_at": retrieved,
+            })
+    return len(found)
 
 
 def retrieve_head_locations(payload: dict) -> dict:
@@ -280,24 +388,18 @@ def refresh_head_cache(payload: dict) -> dict:
     return {"status": "ok", "removed_entries": removed}
 
 
-def normalize_head(obs: hpd.GroundwaterObs, location: dict, line: LineString, buffer: float, now: pd.Timestamp) -> dict:
+def normalize_head(
+    obs: hpd.GroundwaterObs, location: dict, line: LineString, buffer: float, now: pd.Timestamp,
+    dino: dict | None = None,
+) -> dict:
+    """Summarise a BRO series; with `dino`, its DINO archive fills the years before BRO's first value."""
     if obs.location != location["well_id"] or obs.tube_nr != location["tube_nr"]:
         raise ValueError(f"{location['id']}: returned monitoring well/filter does not match the request.")
     if obs.unit != "m NAP":
         raise ValueError(f"{location['id']}: head unit must be m NAP, received {obs.unit!r}.")
     if obs.crs is None or obs.crs.to_epsg() != 28992:
         raise ValueError(f"{location['id']}: monitoring coordinates must be EPSG:28992.")
-    x, y = finite_number(obs.x), finite_number(obs.y)
-    if x is None or y is None:
-        raise ValueError(f"{location['id']}: monitoring coordinates are missing.")
-    point = Point(x, y)
-    if line.distance(point) > buffer:
-        raise ValueError(f"{location['id']}: filter coordinates lie outside the selected-line buffer.")
-    screen_top, screen_bottom = finite_number(obs.screen_top), finite_number(obs.screen_bottom)
     warnings = []
-    if screen_top is None or screen_bottom is None or screen_bottom >= screen_top:
-        screen_top = screen_bottom = None
-        warnings.append("Valid screen elevations unavailable; median cannot be plotted at the filter or used in flow comparisons.")
     if obs.empty:
         data = pd.DataFrame(columns=["values", "qualifier"], index=pd.DatetimeIndex([], tz="UTC"))
     else:
@@ -311,7 +413,51 @@ def normalize_head(obs: hpd.GroundwaterObs, location: dict, line: LineString, bu
             warnings.append("Source timestamps were non-monotonic; measurements are exported in chronological order.")
         if "qualifier" not in data:
             data["qualifier"] = None
-        data = data.loc[(data.index >= START) & (data.index <= now)].sort_index(kind="stable")
+    data = data[["values", "qualifier"]].assign(source="BRO", remark=None)
+    if dino is not None:
+        archive = dino_heads.frame(dino, before=data.index.min() if not data.empty else None)
+        if not archive.empty:
+            data = pd.concat([archive, data])
+            warnings.append(
+                f"{len(archive)} DINO archive values (DINO {dino['dino_nr']}, filter {dino['tube_nr']}) fill the period "
+                f"before the first BRO value{' (' + data.index[len(archive)].date().isoformat() + ')' if len(data) > len(archive) else ''}; "
+                "their reference levels were not cross-checked against BRO."
+            )
+    return summarize_head(data, {
+        "x": obs.x, "y": obs.y, "screen_top": obs.screen_top, "screen_bottom": obs.screen_bottom,
+        "ground_level": obs.ground_level, "tube_top": obs.tube_top,
+    }, location, line, buffer, now, warnings)
+
+
+def normalize_dino_head(series: dict, location: dict, line: LineString, buffer: float, now: pd.Timestamp) -> dict:
+    """Summarise a DINO archive series (no BRO level dossier covers it)."""
+    if series["dino_nr"] != location["dino_nr"] or series["tube_nr"] != location["tube_nr"]:
+        raise ValueError(f"{location['id']}: DINO series does not match the requested filter.")
+    warnings = [f"Series from the DINOloket archive (DINO {series['dino_nr']}, filter {series['tube_nr']}); "
+                "not held in a BRO level dossier. DINO values carry no quality qualifier."]
+    x, y = (location["x_rd"], location["y_rd"]) if location["well_id"] != location["dino_nr"] else (series["x_rd"], series["y_rd"])
+    return summarize_head(dino_heads.frame(series), {
+        "x": x, "y": y, "screen_top": series["screen_top_m_nap"], "screen_bottom": series["screen_bottom_m_nap"],
+        "ground_level": series["ground_level_m_nap"], "tube_top": series["tube_top_m_nap"],
+    }, location, line, buffer, now, warnings)
+
+
+def summarize_head(
+    data: pd.DataFrame, meta: dict, location: dict, line: LineString, buffer: float, now: pd.Timestamp,
+    warnings: list[str],
+) -> dict:
+    """Per-filter median and metadata from UTC-indexed values (m NAP) with qualifier/source/remark."""
+    x, y = finite_number(meta["x"]), finite_number(meta["y"])
+    if x is None or y is None:
+        raise ValueError(f"{location['id']}: monitoring coordinates are missing.")
+    point = Point(x, y)
+    if line.distance(point) > buffer:
+        raise ValueError(f"{location['id']}: filter coordinates lie outside the selected-line buffer.")
+    screen_top, screen_bottom = finite_number(meta["screen_top"]), finite_number(meta["screen_bottom"])
+    if screen_top is None or screen_bottom is None or screen_bottom >= screen_top:
+        screen_top = screen_bottom = None
+        warnings.append("Valid screen elevations unavailable; median cannot be plotted at the filter or used in flow comparisons.")
+    data = data.loc[(data.index >= START) & (data.index <= now)].sort_index(kind="stable")
     numeric = pd.to_numeric(data["values"], errors="raise")
     finite = np.isfinite(numeric.to_numpy(dtype=float))
     rejected = data["qualifier"].fillna("").astype(str).str.strip().str.lower().eq("afgekeurd").to_numpy()
@@ -336,7 +482,7 @@ def normalize_head(obs: hpd.GroundwaterObs, location: dict, line: LineString, bu
         "unit": "m NAP", "vertical_datum": "NAP", "screen_top_m_nap": screen_top,
         "screen_bottom_m_nap": screen_bottom,
         "screen_mid_m_nap": (screen_top + screen_bottom) / 2 if screen_top is not None else None,
-        "ground_level_m_nap": finite_number(obs.ground_level), "tube_top_m_nap": finite_number(obs.tube_top),
+        "ground_level_m_nap": finite_number(meta["ground_level"]), "tube_top_m_nap": finite_number(meta["tube_top"]),
         "median_m_nap": float(valid.median()) if not valid.empty else None,
         "count": int(used.sum()), "downloaded_count": len(data), "missing_count": int((~finite).sum()),
         "rejected_count": int(rejected.sum()), "duplicate_timestamps": duplicate_count,
@@ -344,10 +490,13 @@ def normalize_head(obs: hpd.GroundwaterObs, location: dict, line: LineString, bu
         "first_measurement": valid.index.min().isoformat() if not valid.empty else None,
         "last_measurement": valid.index.max().isoformat() if not valid.empty else None,
         "monthly_medians": {str(key): float(value) for key, value in monthly.items()},
+        "source_counts": {str(key): int(value) for key, value in data["source"].value_counts().items()},
         "measurements": [
             {"timestamp": stamp.isoformat(), "value_m_nap": finite_number(value),
-             "qualifier": str(qualifier) if pd.notna(qualifier) else None, "used_for_median": bool(include)}
-            for stamp, value, qualifier, include in zip(data.index, numeric, data["qualifier"], used)
+             "qualifier": str(qualifier) if pd.notna(qualifier) else None, "used_for_median": bool(include),
+             "source": source, **({"remark": remark} if isinstance(remark, str) else {})}
+            for stamp, value, qualifier, include, source, remark in zip(
+                data.index, numeric, data["qualifier"], used, data["source"], data["remark"])
         ],
         "warnings": warnings,
     }
@@ -436,6 +585,7 @@ def retrieve_heads(payload: dict) -> dict:
         if line.distance(Point(location["x_rd"], location["y_rd"])) > buffer:
             raise ValueError("Groundwater inventory returned a location outside the selected-line buffer.")
     cancel = current_event()
+    dino_enabled = config.enabled("dino_heads")
 
     def series(location: dict) -> dict:
         # Checked before every download, so a cancelled job (the user drew a new line) stops
@@ -445,26 +595,36 @@ def retrieve_heads(payload: dict) -> dict:
         # logger values per filter since 2000) are tens of MB per line. A small summary entry is
         # therefore cached next to each series and used unless the measurements are requested
         # (Download heads), so the big series is not even decompressed.
+        # A BRO series extended with its DINO archive is cached under its own key, so series
+        # cached before the DINO link existed are not mistaken for the combined one.
+        source = location.get("source", "bro")
+        dino_nr = location.get("dino_nr") if dino_enabled else None
+        key = location["id"] + ("+dino" if source == "bro" and dino_nr else "")
         record = None
         if not include:
-            record, retrieved, generation = head_cache.load("head-summary", location["id"])
+            record, retrieved, generation = head_cache.load("head-summary", key)
         cached = record is not None
         if record is None:
-            record, retrieved, generation = head_cache.load("head-series", location["id"])
+            record, retrieved, generation = head_cache.load("head-series", key)
             cached = record is not None
             if record is None:
-                obs = hpd.GroundwaterObs.from_bro(
-                    location["well_id"], tube_nr=location["tube_nr"], tmin=START,
-                    tmax=now + timedelta(days=1), crs=28992,
-                    to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
-                )
-                record = normalize_head(obs, location, line, buffer, now)
+                if source == "dino":
+                    series, _ = dino_heads.tube_series(location["dino_nr"], location["tube_nr"])
+                    record = normalize_dino_head(series, location, line, buffer, now)
+                else:
+                    obs = hpd.GroundwaterObs.from_bro(
+                        location["well_id"], tube_nr=location["tube_nr"], tmin=START,
+                        tmax=now + timedelta(days=1), crs=28992,
+                        to_wintertime=False, drop_duplicate_times=False, engine="hydropandas",
+                    )
+                    archive = dino_heads.tube_series(dino_nr, location["tube_nr"])[0] if dino_nr else None
+                    record = normalize_head(obs, location, line, buffer, now, dino=archive)
                 retrieved = now.isoformat()
                 record["retrieved_at"] = retrieved
-                head_cache.store("head-series", location["id"], record, retrieved, generation)
+                head_cache.store("head-series", key, record, retrieved, generation)
             if isinstance(record, dict):
-                summary = {key: value for key, value in record.items() if key != "measurements"}
-                head_cache.store("head-summary", location["id"], summary, retrieved, generation)
+                summary = {name: value for name, value in record.items() if name != "measurements"}
+                head_cache.store("head-summary", key, summary, retrieved, generation)
                 if not include:
                     record = summary
         if not isinstance(record, dict):
@@ -489,7 +649,7 @@ def retrieve_heads(payload: dict) -> dict:
             except JobCancelled:
                 raise
             except Exception as error:
-                LOGGER.error("BRO head retrieval failed for %s", location["id"], exc_info=error)
+                LOGGER.error("Head retrieval failed for %s", location["id"], exc_info=error)
                 failures.append({"id": location["id"], "error": f"{type(error).__name__}: {error}"})
     finally:
         # On cancellation, drop queued downloads instead of waiting for them.
@@ -498,13 +658,20 @@ def retrieve_heads(payload: dict) -> dict:
     records.sort(key=lambda record: (record["distance_m"], record["tube_nr"]))
     return {
         "status": "partial" if records and failures else "error" if failures else "ok",
-        "source": GM, "created": now.isoformat(), "period_start": START.isoformat(), "period_end": now.isoformat(),
+        "source": GM + (" + " + dino_heads.SOURCE if any(r.get("dino_nr") for r in records) else ""),
+        "created": now.isoformat(), "period_start": START.isoformat(), "period_end": now.isoformat(),
         "crs": "EPSG:28992", "unit": "m NAP", "timezone": "UTC",
         "coordinates_wgs84": payload["coordinates"], "coordinates_rd": list(map(list, line.coords)),
         "map_trace": map_trace(line), "length_m": line.length, "buffer_m": buffer, **options,
         "measurements_included": include, "filters": records, "failures": failures, "flow": flow_patterns(records),
         "warnings": [
             "Only recent BRO measurements for filters within the true selected-line buffer are requested.",
+            *([
+                "Filters with source dino are DINOloket archive series without a BRO level dossier; "
+                "BRO filters with a dino_nr are extended with DINO archive values before their first BRO value. "
+                "Each measurement records its source (BRO or DINO). DINO values have no quality qualifier "
+                "(qualifier dino-archive) and were converted from cm to m NAP.",
+            ] if any(r.get("dino_nr") for r in records) else []),
             "The section response carries per-filter medians and metadata only; the individual measurements "
             "are included on request (include_measurements, used by Download heads).",
             "Per-filter medians use all finite 2000-present observations except qualifier afgekeurd; "

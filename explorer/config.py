@@ -45,6 +45,7 @@ SOURCES = {
     "regis": "REGIS II hydrogeological layers (transmissivity, resistance)",
     "boreholes": "BRO borehole locations and lithology logs",
     "heads": "BRO groundwater heads (2000-present)",
+    "dino_heads": "DINOloket archive groundwater heads not held in BRO (2000-present, with heads)",
     "salinity": "NHI 3D chloride and salinity measurements (local files)",
     "lhm": "LHM fresh-salt model results (local zarr store)",
     "nomenclator": "DINOloket stratigraphic nomenclator (age and depositional environment)",

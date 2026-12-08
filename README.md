@@ -4,7 +4,8 @@ Draw a line on a map of the Netherlands and see the hydrogeology along it, in on
 
 - **GeoTOP** lithology and stratigraphy, with the hydraulic resistance of the Holocene cover layer;
 - **REGIS II** hydrogeological layers, with transmissivity and resistance;
-- **BRO borehole logs** (lithology) and **BRO groundwater heads** (median 2000-present, per screen);
+- **BRO borehole logs** (lithology) and **groundwater heads** (median 2000-present, per screen) from BRO,
+  completed with DINOloket archive series that BRO does not hold;
 - **NHI groundwater salinity**: the interpolated 3D chloride (p25/p50/p75) and the measurements;
 - **LHM fresh-salt model** (LHM4.1-ZZ): chloride, heads and flow lines, per model year with its sea-level rise,
   also as a movie;
@@ -58,7 +59,7 @@ GeoTOP and REGIS are then read online (slower), BRO and DINOloket as usual; the 
 |---|---|---|
 | GeoTOP, REGIS II | nothing (online), or local NetCDF for speed | `geotop`, `regis` (+ optional `*_tiled`) |
 | Holocene cover resistance | GeoTOP k-value tables (CSV) | `geotop_k_table`, `geotop_k_table_legacy` |
-| BRO boreholes and heads | internet | - |
+| BRO boreholes and heads, DINOloket archive heads | internet | - |
 | NHI salinity | local NetCDF + GeoPackage | `chloride_3d`, `salinity_measurements` |
 | LHM fresh-salt model | local zarr store (see below) | `lhm_zarr` (+ `lhm_topbot`) |
 | DINOloket nomenclator | internet, loaded once on request | - |

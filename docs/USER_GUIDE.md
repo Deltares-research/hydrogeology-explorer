@@ -148,10 +148,13 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    only the locations and lithology logs that have been loaded. Button
    descriptions are available as mouseover tooltips to keep the sidebar compact.
 8. Blue map markers show groundwater wells whose filters have BRO dossier
-   coverage overlapping 2000-present; enable **Groundwater heads (2000-present)**
+   coverage or DINOloket archive data overlapping 2000-present; purple markers
+   are wells that exist only in the DINO archive (not in BRO). Enable
+   **Groundwater heads (2000-present)**
    in the map layer control to show them (unchecked by default). A well popup
    lists each filter separately.
-   The map search reads only metadata, never head series for distant filters.
+   The map search reads only metadata (BRO dossier periods, DINO filter
+   periods), never head series for distant filters.
    **Load heads** retrieves recent measurements independently
    of the models, using the same observation buffer. It searches the entire
    line corridor even if part of the line is outside the visible map.
@@ -455,6 +458,8 @@ repository root. It stores versioned gzip-compressed JSON, not Python pickles:
   to the requested map extent or true line corridor before availability checks.
 - Complete per-well recent-dossier metadata, including successfully checked
   wells with no recent filters. Partial/error responses are not stored.
+- DINO well locations per 5 km tile, per-well DINO filter metadata, and each
+  downloaded DINO filter export (with its 2000-present levels).
 - Each successfully normalized 2000-present well/filter head series, including
   timestamps, qualifiers, original screen/reference metadata, quality counts,
   median, monthly medians and original download cutoff.
@@ -935,6 +940,32 @@ legacy DINO-only records (never migrated into BRO) are not.
   UTC. Requested and actual coverage, source, retrieval time, quality counts,
   current screen top/bottom, tube top and ground level accompany the data.
   Historical screen/reference-level changes are not reconstructed.
+- **DINOloket archive heads** (`[sources] dino_heads`, on by default; needs
+  `heads`). TNO's legacy DINO groundwater archive still holds many series that
+  BRO lacks: wells that were never registered in BRO, and BRO wells whose
+  DINO-era measurements were never put into a BRO level dossier (BRO's
+  dossier then often starts around 2021). In a 10 x 10 km test area near
+  Gouda, BRO alone covered about a third of the filters with heads since 2000.
+  The archive is frozen: most series end in 2011, the latest in 2020.
+  - Wells come from the DINOloket map layer *Put met onderzoekgegevens*; a
+    DINO well is the same well as the BRO well whose NITG code is its DINO
+    number, and then takes that well's ID and coordinates.
+  - DINOloket's *details* service (used by its own viewer) returns, for a
+    batch of wells, each filter's number, screen and measurement period
+    without measurements; that period decides whether it overlaps
+    2000-present, like BRO's dossier metadata. Filter numbers can skip
+    (e.g. 1, 3, 6). The measurements come from the per-filter CSV export
+    (it has no date filter), downloaded on **Load heads** and cached with
+    its 2000-present levels only.
+  - A filter without a recent BRO dossier gets the DINO series (`source:
+    dino`). A BRO filter with a recent dossier is extended with its DINO
+    archive (`dino_nr`) for the years before its first BRO value only, so
+    the two never overlap; reference levels are not cross-checked.
+  - DINO levels (cm NAP) are converted to m NAP. They carry no quality
+    qualifier (`dino-archive`); remarks such as *N* (no reading) are kept.
+    Screen and reference levels come from the latest DINO metadata period.
+    Every exported measurement records its `source` (BRO or DINO), and each
+    filter its `source_counts`.
 - The flow summary does **not** infer flow by comparing unrelated long-term
   medians. It compares monthly medians over at least three common measurement
   months. Lateral comparisons use the nearest eligible subsequent filter with

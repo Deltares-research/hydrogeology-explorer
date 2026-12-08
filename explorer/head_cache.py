@@ -78,6 +78,37 @@ def store(namespace: str, key: str, data: dict | list, retrieved: str, generatio
         )
 
 
+def load_many(namespace: str, keys: list[str], *, path: Path | None = None) -> tuple[dict, int]:
+    """Several entries of one namespace in one query: ({key: data}, generation); missing keys omitted."""
+    found = {}
+    with connection(path) as database:
+        generation = database.execute("SELECT generation FROM cache_state WHERE id=1").fetchone()[0]
+        for start in range(0, len(keys), 500):  # stay well under SQLite's bound-parameter limit
+            chunk = keys[start:start + 500]
+            rows = database.execute(
+                f"SELECT key, data FROM entries WHERE version=? AND namespace=? AND key IN ({','.join('?' * len(chunk))})",
+                (CACHE_VERSION, namespace, *chunk),
+            ).fetchall()
+            for key, blob in rows:
+                data = json.loads(gzip.decompress(blob))
+                if not isinstance(data, (dict, list)):
+                    raise ValueError(f"Invalid cache entry: {namespace}/{key}. Refresh the corresponding viewer cache.")
+                found[key] = data
+    return found, generation
+
+
+def store_many(namespace: str, items: dict, retrieved: str, generation: int, *, path: Path | None = None) -> None:
+    """Store several entries in one transaction (skipped as a whole if a refresh intervened)."""
+    rows = [(CACHE_VERSION, namespace, key, retrieved, gzip.compress(json.dumps(data, allow_nan=False).encode("utf-8")), generation)
+            for key, data in items.items()]
+    with connection(path) as database:
+        database.executemany(
+            "INSERT OR REPLACE INTO entries (version, namespace, key, retrieved, data) "
+            "SELECT ?, ?, ?, ?, ? WHERE (SELECT generation FROM cache_state WHERE id=1)=?",
+            rows,
+        )
+
+
 def clear(*, path: Path | None = None) -> int:
     with connection(path) as database:
         count = database.execute("SELECT COUNT(*) FROM entries").fetchone()[0]

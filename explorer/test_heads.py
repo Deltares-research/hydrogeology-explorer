@@ -52,6 +52,10 @@ class HeadTests(unittest.TestCase):
         patcher = patch.object(head_cache, "CACHE_PATH", Path(directory.name) / "heads.sqlite3")
         patcher.start()
         self.addCleanup(patcher.stop)
+        # No DINO wells unless a test provides them (test_dino_heads.py covers the DINO source).
+        dino = patch.object(heads.dino_heads, "dino_tile", return_value=[])
+        dino.start()
+        self.addCleanup(dino.stop)
         heads.well_relations.cache_clear()
         heads.dossier_period.cache_clear()
         self.addCleanup(heads.well_relations.cache_clear)

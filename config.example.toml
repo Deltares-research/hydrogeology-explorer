@@ -49,6 +49,7 @@ geotop = true        # GeoTOP lithology/stratigraphy and Holocene cover resistan
 regis = true         # REGIS II layers, transmissivity and resistance
 boreholes = true     # BRO borehole locations and lithology logs (internet)
 heads = true         # BRO groundwater heads 2000-present (internet)
+dino_heads = true    # adds DINOloket archive heads that BRO lacks (internet; needs heads)
 salinity = true      # NHI 3D chloride and salinity measurements (local files)
 lhm = true           # LHM fresh-salt model (local zarr store)
 nomenclator = true   # DINOloket stratigraphic nomenclator: age and depositional environment (internet)
