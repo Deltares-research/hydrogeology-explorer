@@ -89,6 +89,10 @@
     .section-layer-list { display: grid; gap: 3px; }
     .section-layer-list label { margin: 0; font-size: 12px; font-weight: normal; display: flex; gap: 5px; align-items: center; }
     .section-layer-list input { padding: 0; margin: 0; }
+    .map-hover-tip { position: absolute; z-index: 1001; pointer-events: none; background: rgba(255,255,255,.96);
+      border: 1px solid #94a3b8; border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap;
+      box-shadow: 0 1px 4px rgba(15,23,42,.25); }
+    .map-hover-tip .swatch { border-radius: 2px; border: 1px solid rgba(0,0,0,.25); }
     .paleo-controls { display: grid; gap: 6px; min-width: 220px; }
     .paleo-controls label { margin: 0; font-size: 12px; }
     .paleo-controls input[type=range] { width: 100%; padding: 0; }
@@ -113,9 +117,14 @@
        not responding); hovering it shows what the server is doing. */
     .server-status { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 3000; background: #94a3b8; cursor: help; }
     .server-status::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; }
-    .server-status[data-state="live"] { background: #16a34a; }
-    .server-status[data-state="busy"] { background: #eab308; }
-    .server-status[data-state="down"] { background: #dc2626; }
+    .server-status[hidden] { display: none; }
+    .title-row { display: flex; align-items: center; gap: 14px; }
+    .server-status-dot { flex: none; width: 16px; height: 16px; border-radius: 50%; background: #94a3b8; cursor: help;
+      border: 2px solid rgba(255,255,255,.8); }
+    .server-status[data-state="live"], .server-status-dot[data-state="live"] { background: #16a34a; }
+    .server-status[data-state="busy"], .server-status-dot[data-state="busy"],
+    .server-status[data-state="slow"], .server-status-dot[data-state="slow"] { background: #eab308; }
+    .server-status[data-state="down"], .server-status-dot[data-state="down"] { background: #dc2626; }
     .server-status-detail { position: fixed; top: 10px; right: 12px; z-index: 3001; max-width: min(460px, calc(100vw - 24px));
       background: #fff; border: 1px solid #aac0c7; border-radius: 8px; box-shadow: 0 2px 10px rgba(15,23,42,.25);
       padding: 8px 12px; font-size: 13px; white-space: pre-line; pointer-events: none; }
@@ -125,11 +134,11 @@
 </head>
 <body>
 <div id="app-config" data-sources="{}" data-basemaps="null" hidden></div>
-<div id="server-status" class="server-status" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></div>
+<div id="server-status" class="server-status" data-state="checking" tabindex="0" aria-label="Server status: checking" hidden></div>
 <div id="server-status-detail" class="server-status-detail" hidden></div>
 <div id="server-status-alert" class="server-status-alert" role="alert" hidden></div>
 <header>
-  <h1>Hydrogeological system analysis</h1>
+  <div class="title-row"><span id="server-status-dot" class="server-status-dot" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></span><h1>Hydrogeological system analysis</h1></div>
   <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography + AHN</p>
 </header>
 <main>
@@ -419,6 +428,7 @@ async function fetchJSON(url,options={}) {
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
   try{
     const response=await fetch(url,{...options,signal:controller.signal});
+    noteServerContact();
     const data=await response.json();
     if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);
     return {status:response.status,data};
@@ -1879,7 +1889,7 @@ let mapLegendPanel=null;
 // Paleogeographic maps (Vos et al.): one tile layer, its time slice chosen in a floating panel.
 // The paleogeography lies over the present-day basemap, with adjustable opacity.
 let paleoGroup=null;
-const paleo={data:null,index:0,opacity:.7,layer:null,panel:null,controls:null,identify:null,identifyTimer:null};
+const paleo={data:null,index:0,opacity:.7,layer:null,panel:null,controls:null};
 function paleoTileUrl() {
   const slice=paleo.data.slices[paleo.index];
   return `/api/paleo/tiles/${slice.year}/{z}/{x}/{y}.png?v=${encodeURIComponent(paleo.data.version)}`;
@@ -1898,7 +1908,7 @@ function selectPaleoSlice(index) {
   if(!paleo.data?.slices?.length)return;
   paleo.index=Math.max(0,Math.min(paleo.data.slices.length-1,index));
   paleo.layer?.setUrl(paleoTileUrl());
-  paleo.controls.cursor.textContent="";
+  hideMapHoverTip();
   renderPaleoPanel();renderMapLegend();
 }
 function buildPaleoPanel() {
@@ -1912,10 +1922,10 @@ function buildPaleoPanel() {
   range.setAttribute("aria-label","Time slice");
   const opacityLabel=text("label",""),opacity=document.createElement("input");
   opacity.type="range";opacity.min="0";opacity.max="100";opacity.value=String(Math.round(paleo.opacity*100));
-  const cursor=text("span","","muted"),status=text("span","","muted");
-  box.append(step,range,opacityLabel,opacity,cursor,status);
+  const status=text("span","","muted");
+  box.append(step,range,opacityLabel,opacity,status);
   paleo.panel.body.append(box);
-  paleo.controls={previous,next,slice,range,opacity,opacityLabel,cursor,status};
+  paleo.controls={previous,next,slice,range,opacity,opacityLabel,status};
   previous.addEventListener("click",()=>selectPaleoSlice(paleo.index-1));
   next.addEventListener("click",()=>selectPaleoSlice(paleo.index+1));
   range.addEventListener("input",()=>selectPaleoSlice(Number(range.value)));
@@ -1945,19 +1955,56 @@ function hidePaleo() {
   if(paleo.panel)paleo.panel.panel.style.display="none";
 }
 // The landscape unit under the cursor, shown in the panel (debounced; stale answers dropped).
-function identifyPaleo(latlng) {
-  if(!paleo.layer||!map.hasLayer(paleoGroup))return;
-  clearTimeout(paleo.identifyTimer);
-  paleo.identifyTimer=setTimeout(async()=>{
-    paleo.identify?.abort();const controller=new AbortController();paleo.identify=controller;
-    const slice=paleo.data.slices[paleo.index];
-    try{
-      const response=await fetch(`/api/paleo/identify?year=${slice.year}&lat=${latlng.lat}&lon=${latlng.lng}`,{signal:controller.signal});
-      const data=await response.json();
-      if(controller.signal.aborted||data.year!==paleo.data.slices[paleo.index].year)return;
-      paleo.controls.cursor.textContent=data.unit?`At cursor: ${data.unit}`:"At cursor: not mapped";
-    }catch{}
-  },200);
+// Map tooltip at the cursor: the paleogeographic unit (with its legend colour) and/or the AHN
+// ground level, for whichever of those layers is shown. Looked up once the mouse rests (150 ms);
+// a newer movement drops older answers.
+const mapHover={timer:null,controller:null,tip:null};
+function mapHoverTip() {
+  if(!mapHover.tip){
+    mapHover.tip=document.createElement("div");mapHover.tip.className="map-hover-tip";mapHover.tip.hidden=true;
+    map.getContainer().append(mapHover.tip);
+  }
+  return mapHover.tip;
+}
+function hideMapHoverTip() {
+  clearTimeout(mapHover.timer);mapHover.controller?.abort();
+  if(mapHover.tip)mapHover.tip.hidden=true;
+}
+async function ahnAt(latlng,signal) {
+  // PDOK GetFeatureInfo on the 0.5 m DTM, in CRS:84 (longitude, latitude) around the point.
+  const d=.00001,{lat,lng}=latlng;
+  const url=`${AHN_WMS}?service=WMS&version=1.3.0&request=GetFeatureInfo&layers=dtm_05m&query_layers=dtm_05m&styles=`+
+    `&crs=CRS:84&bbox=${lng-d},${lat-d},${lng+d},${lat+d}&width=3&height=3&i=1&j=1&info_format=application/json&format=image/png`;
+  const data=await (await fetch(url,{signal})).json();
+  const value=Number(data.features?.[0]?.properties?.value_list);
+  return Number.isFinite(value)&&Math.abs(value)<1000?value:null;
+}
+function identifyAtCursor(event) {
+  const paleoOn=Boolean(paleo.layer&&paleoGroup&&map.hasLayer(paleoGroup)),ahnOn=Boolean(ahnLayer&&map.hasLayer(ahnLayer));
+  hideMapHoverTip();
+  if((!paleoOn&&!ahnOn)||vertexDrag||!event.latlng)return;
+  const point=event.containerPoint;
+  mapHover.timer=setTimeout(async()=>{
+    const controller=new AbortController();mapHover.controller=controller;
+    const slice=paleoOn?paleo.data.slices[paleo.index]:null;
+    const [unit,ground]=await Promise.all([
+      paleoOn?fetch(`/api/paleo/identify?year=${slice.year}&lat=${event.latlng.lat}&lon=${event.latlng.lng}`,{signal:controller.signal})
+        .then(response=>response.json()).catch(()=>null):null,
+      ahnOn?ahnAt(event.latlng,controller.signal).catch(()=>undefined):undefined,
+    ]);
+    if(controller.signal.aborted)return;
+    const tip=mapHoverTip(),rows=[];
+    if(paleoOn&&unit&&unit.year===slice.year)rows.push([`${slice.label}: ${unit.unit||"not mapped"}`,unit.unit?unit.colour:null]);
+    if(ahnOn&&ground!==undefined)rows.push([`AHN ground level: ${ground===null?"no data":`${ground.toFixed(2)} m NAP`}`,null]);
+    if(!rows.length)return;
+    tip.replaceChildren(...rows.map(([label,colour])=>{
+      const row=document.createElement("div");
+      if(colour){const swatch=document.createElement("i");swatch.className="swatch square";swatch.style.backgroundColor=colour;row.append(swatch);}
+      row.append(document.createTextNode(label));return row;
+    }));
+    Object.assign(tip.style,{left:`${Math.round(point.x+14)}px`,top:`${Math.round(point.y+14)}px`});
+    tip.hidden=false;
+  },150);
 }
 function renderHeadLocations() {
   const data=headLocations;
@@ -2412,26 +2459,36 @@ async function autoLoadNext(generation) {
     }
   }finally{autoLoadRunning=false;}
 }
-// Server status line: /api/status every 2 s (10 s while the tab is hidden). Two failed checks
-// in a row mean the server is down (stopped or crashed); it then keeps checking every 3 s.
-const serverStatus={state:"checking",data:null,failures:0,timer:null,since:Date.now()};
+// Server status: a circle in the title bar, and a line along the top of the window while the
+// circle is scrolled out of view. /api/status is checked every 2 s (10 s in a hidden tab).
+// - live (green) idle, busy (yellow) working, slow (yellow) no answer for a while: the browser
+//   may hold the check behind other requests, or the server is deep in heavy work;
+// - down (red): the connection is refused twice in a row (the server is gone), or nothing at
+//   all has come back from the server - status or any other request - for 45 s.
+const SERVER_SILENT_DOWN_MS=45000;
+const serverStatus={state:"checking",data:null,refused:0,timer:null,lastContact:Date.now(),slowSince:null};
+function noteServerContact() {serverStatus.lastContact=Date.now();}
 function serverStatusText() {
   const {state,data}=serverStatus;
   if(state==="down")return "Server not responding.\nThe explorer server has stopped or crashed and needs restarting: run  pixi run start  (in the repository folder), then reload this page.";
   if(state==="checking"||!data)return "Checking the server...";
-  const job=entry=>`• ${entry.label} (${entry.seconds} s)`;
-  const lines=[state==="busy"?"Server live, busy.":"Server live, idle."];
+  const lines=[];
+  if(state==="slow")lines.push(`Server slow to answer (no answer for ${Math.round((Date.now()-serverStatus.lastContact)/1000)} s); probably busy with heavy work. Last known state:`);
+  else lines.push(state==="busy"?"Server live, busy.":"Server live, idle.");
   if(data.warming_up)lines.push(`Starting up: ${data.warm_up_stage}.`);
-  if(data.running.length)lines.push(`Working on:\n${data.running.map(job).join("\n")}`);
-  if(data.queued.length)lines.push(`Lined up:\n${data.queued.map(job).join("\n")}`);
-  if(state==="live")lines.push("Nothing running or lined up.");
+  if(data.running.length)lines.push(`Now working on:\n${data.running.map(job=>`• ${job.label} (running ${job.seconds} s)`).join("\n")}`);
+  if(data.queued.length)lines.push(`Lined up next:\n${data.queued.map(job=>`• ${job.label} (waiting ${job.seconds} s)`).join("\n")}`);
+  if(!data.running.length&&!data.queued.length&&!data.warming_up)lines.push("Nothing running or lined up.");
   lines.push(`Up for ${Math.round(data.uptime_s/60)} min.`);
   return lines.join("\n");
 }
 function renderServerStatus() {
-  const bar=$("server-status"),text=serverStatusText();
-  bar.dataset.state=serverStatus.state;
-  bar.setAttribute("aria-label",`Server status: ${text.split("\n")[0]}`);
+  const text=serverStatusText();
+  for(const id of ["server-status","server-status-dot"]){
+    const node=$(id);if(!node)continue;
+    node.dataset.state=serverStatus.state;
+    node.setAttribute("aria-label",`Server status: ${text.split("\n")[0]}`);
+  }
   if(!$("server-status-detail").hidden)$("server-status-detail").textContent=text;
   const alert=$("server-status-alert");
   alert.hidden=serverStatus.state!=="down";
@@ -2440,25 +2497,41 @@ function renderServerStatus() {
 async function pollServerStatus() {
   clearTimeout(serverStatus.timer);
   try{
-    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),10000);
     const response=await fetch("/api/status",{cache:"no-store",signal:controller.signal}).finally(()=>clearTimeout(timeout));
+    noteServerContact();serverStatus.refused=0;
     if(response.status!==200)throw new Error(`HTTP ${response.status}`);
-    serverStatus.data=await response.json();serverStatus.failures=0;
+    serverStatus.data=await response.json();
     serverStatus.state=serverStatus.data.status==="busy"?"busy":"live";
-  }catch{
-    serverStatus.failures++;
-    if(serverStatus.failures>=2)serverStatus.state="down";
+  }catch(error){
+    // A timeout (AbortError) or an HTTP error is not a refused connection.
+    if(error?.name!=="AbortError"&&!/^HTTP /.test(error?.message||""))serverStatus.refused++;
+    const silent=Date.now()-serverStatus.lastContact;
+    serverStatus.state=serverStatus.refused>=2||silent>=SERVER_SILENT_DOWN_MS?"down"
+      :serverStatus.data?"slow":serverStatus.state;
   }
   renderServerStatus();
   const delay=serverStatus.state==="down"?3000:globalThis.document?.hidden?10000:2000;
   serverStatus.timer=setTimeout(pollServerStatus,delay);
 }
 {
-  const bar=$("server-status"),detail=$("server-status-detail");
-  const show=()=>{detail.hidden=false;detail.textContent=serverStatusText();};
+  const bar=$("server-status"),dot=$("server-status-dot"),detail=$("server-status-detail");
+  const show=anchor=>{
+    detail.hidden=false;detail.textContent=serverStatusText();
+    // Under the circle when that is the indicator, else under the line at the top right.
+    const box=anchor===dot?dot.getBoundingClientRect?.():null;
+    Object.assign(detail.style,box?{top:`${Math.round(box.bottom+8)}px`,left:`${Math.round(Math.max(12,box.left-8))}px`,right:"auto"}
+      :{top:"10px",right:"12px",left:"auto"});
+  };
   const hide=()=>{detail.hidden=true;};
-  bar.addEventListener("mouseenter",show);bar.addEventListener("mouseleave",hide);
-  bar.addEventListener("focus",show);bar.addEventListener("blur",hide);
+  for(const node of [bar,dot].filter(Boolean)){
+    node.addEventListener("mouseenter",()=>show(node));node.addEventListener("mouseleave",hide);
+    node.addEventListener("focus",()=>show(node));node.addEventListener("blur",hide);
+  }
+  // The line appears only while the circle in the title bar is out of view.
+  if(dot&&typeof IntersectionObserver!=="undefined")
+    new IntersectionObserver(([entry])=>{bar.hidden=entry.isIntersecting;if(!bar.hidden||detail.hidden)return;hide();}).observe(dot);
+  else bar.hidden=false;
 }
 function applySourceSwitches() {
   const hide=(ids,source)=>{if(!sourceOn(source))for(const id of ids)if($(id))$(id).hidden=true;};
@@ -2541,7 +2614,8 @@ $("download").onclick=()=>{
         $("map-salinity-status").className="muted";
       }
     });
-    map.on("mousemove",event=>{moveVertex(event.latlng);identifyPaleo(event.latlng);});
+    map.on("mousemove",event=>{moveVertex(event.latlng);identifyAtCursor(event);});
+    map.on("mouseout zoomstart movestart",hideMapHoverTip);
     map.on("mouseup",endVertexDrag);
     // A release outside the map still ends a vertex drag.
     document.addEventListener?.("mouseup",endVertexDrag);

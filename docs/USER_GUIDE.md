@@ -40,12 +40,15 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    resistance strip, REGIS aquitard shading, AHN ground level), and its
    **Legend** lists, per layer, what is drawn. Both are movable and foldable,
    and the ticks are remembered in your browser.
-   A thin line along the top of the window shows the server's state: green
-   when it is live and idle, yellow while it works (also during start-up),
-   red when it does not respond. Hover it to see what the server is working
-   on and what is lined up, with how long each has been waiting. When it is
-   red, a message under it says the server has stopped or crashed: restart it
-   with `pixi run start` and reload the page.
+   A circle left of the page title shows the server's state; once the title
+   is scrolled out of view, a thin line along the top of the window takes
+   over. Green: live and idle. Yellow: working (also during start-up), or
+   slow to answer. Red: not responding - the connection is refused twice in
+   a row, or nothing has come back from the server for 45 s. Hover the circle
+   or line to see what the server is working on now (with how long each has
+   been running) and what is lined up next (with how long each has been
+   waiting). When it is red, a message at the top says the server has stopped
+   or crashed: restart it with `pixi run start` and reload the page.
    The manual **Reload/Load/Refresh cache** buttons are folded into a collapsed
    **Manual loading and caches** section under the analysis controls, since
    everything loads automatically; open it to force a reload, clear a disk
@@ -944,7 +947,8 @@ show the landscape at 13 moments, from 9000 BC to 2000 AD.
    lines; there are none for 9000 BC). The legend keeps the published Dutch unit names.
 3. The paleogeography is drawn over the present-day basemap; the opacity slider sets how
    much of the basemap shows through. Any basemap can be used.
-4. Moving the mouse over the map shows the unit under the cursor (**At cursor**).
+4. Resting the mouse on the map shows a tooltip with the unit under the cursor, with its
+   legend colour (and the AHN ground level when that layer is shown too).
 
 ### Storage and tiling
 
@@ -977,7 +981,8 @@ The AHN (Actueel Hoogtebestand Nederland) comes from PDOK. It is switched on wit
   bare-ground DTM (`dtm_05m`) in PDOK's colour scheme, semi-transparent over the basemap
   and under the paleogeography. PDOK renders it for the screen, so zoomed out each map
   pixel averages many metres of ground; zoomed in it shows the 0.5 m detail. The **Legend**
-  lists a condensed selection of PDOK's 47 classes (-8 to 350 m NAP).
+  lists a condensed selection of PDOK's 47 classes (-8 to 350 m NAP). Resting the mouse on
+  the map shows the ground level under the cursor (m NAP, from the 0.5 m DTM) in a tooltip.
 - **Sections.** Every drawn line also loads the ground level along it, drawn as a brown
   line in the geology, salinity and LHM sections. PDOK only offers the 0.5 m DTM, so the
   explorer asks its coverage service (WCS) for a coarser grid that the server averages:

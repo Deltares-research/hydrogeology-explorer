@@ -133,6 +133,7 @@ class Job:
     cancel: threading.Event
     label: str = ""
     submitted: float = 0.0
+    started: float | None = None  # set by the worker when the request starts running
 
 
 JOBS: dict[str, Job] = {}
@@ -168,8 +169,9 @@ def server_status() -> dict:
     """What the server is doing: running and queued background requests, and warm-up."""
     now = time.monotonic()
     with JOB_LOCK:
-        pending = [(job.future.running(), job.label, now - job.submitted)
+        pending = [(job.future.running(), job.label, now - (job.started or job.submitted))
                    for job in JOBS.values() if not job.future.done()]
+    # Running: seconds since it started; queued: seconds it has been waiting.
     running = [{"label": label, "seconds": round(age)} for active, label, age in pending if active]
     queued = [{"label": label, "seconds": round(age)} for active, label, age in pending if not active]
     warming = not WARM_UP["done"]
@@ -392,8 +394,15 @@ class Handler(BaseHTTPRequestHandler):
                     else HEAD_WORKERS if self.path in HEAD_PATHS else WORKERS
                 )
                 cancel = threading.Event()
-                future = pool.submit(run_query, self.path, readers[self.path], payload, cancel)
-                JOBS[identifier] = Job(future, now, cancel, job_label(self.path, payload), now)
+                job = Job(None, now, cancel, job_label(self.path, payload), now)
+                path, reader = self.path, readers[self.path]
+
+                def task(job=job, path=path, reader=reader):
+                    job.started = time.monotonic()
+                    return run_query(path, reader, payload, cancel)
+
+                job.future = pool.submit(task)
+                JOBS[identifier] = job
             self.send_json(202, {"job_id": identifier, "status": "queued"})
             return
         if not ANALYSIS_LOCK.acquire(blocking=False):

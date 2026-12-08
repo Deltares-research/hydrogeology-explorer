@@ -81,7 +81,7 @@ async function main() {
         mapCount++;
         return {
           layers:new Set(), handlers:{}, setView(){return this;},
-          on(event,callback){(this.handlers[event]||=[]).push(callback);return this;},
+          on(events,callback){for(const event of events.split(/\s+/))(this.handlers[event]||=[]).push(callback);return this;},
           fire(event,payload){for(const callback of this.handlers[event]||[])callback(payload);},
           getCenter:()=>({lat:52.26,lng:4.47}), getZoom:()=>13,
           getBounds:()=>({getWest:()=>mapBounds.west,getEast:()=>mapBounds.east,getSouth:()=>mapBounds.south,getNorth:()=>mapBounds.north}),
@@ -106,9 +106,12 @@ async function main() {
       // The server-status line polls on its own; it is answered here and not counted as a data request.
       if (url==="/api/status") {
         if (context.serverDown) throw new TypeError("Failed to fetch");
+        if (context.serverTimeout) throw new DOMException("The operation was aborted.","AbortError");
         return {ok:true,status:200,json:async()=>context.serverStatusFixture||{status:"idle",running:[],queued:[],warming_up:false,warm_up_stage:"ready",uptime_s:60}};
       }
       assert.ok(mapCount>0, "The map must be created before any API request.");
+      if (url.startsWith("/api/paleo/identify")) return {ok:true,status:200,json:async()=>({year:Number(new URL(url,"http://x").searchParams.get("year")),unit:"Veengebied",colour:"#A15452"})};
+      if (url.startsWith("https://service.pdok.nl/rws/ahn/wms")) return {ok:true,status:200,json:async()=>({features:[{properties:{value_list:"-1.234"}}]})};
       requests.push({url,options});
       if (options?.method==="POST") {
         assert.equal(options.headers.Prefer,"respond-async");
@@ -171,14 +174,28 @@ async function main() {
     queued:[{label:"AHN ground level along the line",seconds:1}],warming_up:false,warm_up_stage:"ready",uptime_s:600};
   await vm.runInContext("pollServerStatus()",context);
   assert.equal(element("server-status").dataset.state,"busy");
-  element("server-status").fire("mouseenter");
+  assert.equal(element("server-status-dot").dataset.state,"busy","The title-bar circle shows the same state.");
+  element("server-status-dot").fire("mouseenter");
   const busyText=element("server-status-detail").textContent;
-  assert.ok(busyText.includes("Working on:\n• Borelog BHR-G BHR000000390869 (3 s)")&&busyText.includes("Lined up:\n• AHN ground level"),
-    "Hovering the status line shows what the server is doing and what is lined up.");
-  element("server-status").fire("mouseleave");
+  assert.ok(busyText.includes("Now working on:\n• Borelog BHR-G BHR000000390869 (running 3 s)")
+    &&busyText.includes("Lined up next:\n• AHN ground level along the line (waiting 1 s)"),
+    "Hovering the status shows what the server is doing now and what is lined up.");
+  element("server-status-dot").fire("mouseleave");
+  // A check that times out is "slow" (yellow), not a crash, until nothing has come back for 45 s.
+  context.serverTimeout=true;
+  await vm.runInContext("pollServerStatus()",context);
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"slow","Slow answers are not an outage.");
+  vm.runInContext("serverStatus.lastContact=Date.now()-50000",context);
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"down","45 s without any answer is an outage.");
+  context.serverTimeout=false;context.serverStatusFixture=null;
+  await vm.runInContext("pollServerStatus()",context);
+  assert.equal(element("server-status").dataset.state,"live");
+  // A refused connection (the server is gone) is an outage after two checks.
   context.serverDown=true;
   await vm.runInContext("pollServerStatus()",context);
-  assert.equal(element("server-status").dataset.state,"busy","One failed check is not yet an outage.");
+  assert.equal(element("server-status").dataset.state,"slow","One refused check is not yet an outage.");
   await vm.runInContext("pollServerStatus()",context);
   assert.equal(element("server-status").dataset.state,"down");
   assert.equal(element("server-status-alert").hidden,false);
@@ -222,6 +239,18 @@ async function main() {
   vm.runInContext("paleo.controls.opacity.value='40';paleo.controls.opacity.handlers.input[0]()",context);
   assert.equal(vm.runInContext("paleo.layer.opacity",context),.4,"The opacity slider sets the paleogeography's opacity.");
   assert.equal(vm.runInContext("map.getPane('paleo').style.zIndex",context),"250","Paleogeography is drawn over the basemap.");
+  // Hovering the map shows a tooltip with the unit under the cursor (and AHN when shown).
+  vm.runInContext("map.layers.add(ahnLayer)",context);
+  vm.runInContext("map.fire('mousemove',{latlng:{lat:52.26,lng:4.47},containerPoint:{x:100,y:50}})",context);
+  await tick(1000);await flush();
+  const hoverTip=vm.runInContext("mapHover.tip",context);
+  assert.equal(hoverTip.hidden,false,"A tooltip appears where the mouse rests.");
+  assert.deepEqual(JSON.parse(JSON.stringify(hoverTip.children.map(row=>row.children.at(-1)))),
+    ["9000 BC: Veengebied","AHN ground level: -1.23 m NAP"],"It names the paleo unit and the AHN ground level.");
+  assert.equal(hoverTip.style.left,"114px");
+  vm.runInContext("map.fire('mouseout',{})",context);
+  assert.equal(hoverTip.hidden,true,"Leaving the map hides the tooltip.");
+  vm.runInContext("map.layers.delete(ahnLayer)",context);
   vm.runInContext("map.layers.delete(paleoGroup);map.fire('overlayremove',{layer:paleoGroup})",context);
   assert.equal(vm.runInContext("paleo.panel.panel.style.display",context),"none");
   assert.deepEqual(legendLabels(),[]);
