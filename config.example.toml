@@ -39,6 +39,12 @@
 # The model run folder with head_zh, conc_zh, ... IDF output (only needed to convert).
 # lhm_dir = 'C:\data\LHM\run'
 
+# Paleogeographic maps of the Netherlands (Vos et al.), one shapefile per time slice. The
+# explorer reads a tiled GeoPackage made from them with:  pixi run convert-paleo
+# paleo_gpkg = 'C:\data\Paleo\paleogeografie_tiled.gpkg'
+# The folder with Paleo_9000BC.shp ... Paleo_2000AD.shp and waterlopen.shp (only to convert).
+# paleo_dir = 'C:\data\Paleo'
+
 # Where downloads and computed sections are cached (default: .cache in the repository).
 # cache_dir = 'C:\data\cache\hydrogeology-explorer'
 
@@ -53,6 +59,7 @@ dino_heads = true    # adds DINOloket archive heads that BRO lacks (internet; ne
 salinity = true      # NHI 3D chloride and salinity measurements (local files)
 lhm = true           # LHM fresh-salt model (local zarr store)
 nomenclator = true   # DINOloket stratigraphic nomenclator: age and depositional environment (internet)
+paleo = true         # Paleogeographic maps (Vos et al.), time slices on the map (local GeoPackage)
 
 [map]
 # Where the map opens: RD New coordinates (m) and Leaflet zoom level (5-19).

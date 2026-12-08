@@ -9,6 +9,8 @@ Draw a line on a map of the Netherlands and see the hydrogeology along it, in on
 - **NHI groundwater salinity**: the interpolated 3D chloride (p25/p50/p75) and the measurements;
 - **LHM fresh-salt model** (LHM4.1-ZZ): chloride, heads and flow lines, per model year with its sea-level rise,
   also as a movie;
+- **paleogeographic maps** of the Netherlands (Vos et al.): 13 time slices from 9000 BC to 2000 AD on
+  the map, semi-transparent over the present-day map;
 - a geological summary of the section, with depositional age and environment from the DINOloket
   stratigraphic nomenclator.
 
@@ -63,6 +65,16 @@ GeoTOP and REGIS are then read online (slower), BRO and DINOloket as usual; the 
 | NHI salinity | local NetCDF + GeoPackage | `chloride_3d`, `salinity_measurements` |
 | LHM fresh-salt model | local zarr store (see below) | `lhm_zarr` (+ `lhm_topbot`) |
 | DINOloket nomenclator | internet, loaded once on request | - |
+| Paleogeographic maps (Vos et al.) | local GeoPackage, converted once (see below) | `paleo_gpkg` (+ `paleo_dir` to convert) |
+
+### Paleogeographic maps
+
+The time slices come as shapefiles (`Paleo_9000BC.shp` ... `Paleo_2000AD.shp`, plus `waterlopen.shp`).
+Convert them once into the tiled GeoPackage the explorer draws its map tiles from (a few minutes):
+
+```powershell
+pixi run convert-paleo      # reads [paths] paleo_dir, writes [paths] paleo_gpkg
+```
 
 ## Run
 

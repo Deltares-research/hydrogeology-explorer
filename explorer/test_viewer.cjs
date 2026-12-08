@@ -18,6 +18,7 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(name, callback) { (this.handlers[name]||=[]).push(callback); }
+  get clientWidth() { return 800; }
   fire(name, event) { for(const callback of this.handlers[name]||[])callback(event); }
   setPointerCapture(id) { this.capturedPointer=id; }
   releasePointerCapture(id) { assert.equal(this.capturedPointer,id);this.capturedPointer=null; }
@@ -35,6 +36,10 @@ class Layer {
   bindTooltip() { return this; }
   bindPopup(popup) { this.popup=popup; return this; }
   getBounds() { return {pad() { return this; }}; }
+  setOpacity(opacity) { this.opacity=opacity; return this; }
+  setUrl(url) { this.url=url; return this; }
+  addLayer(layer) { this.layers.add(layer); return this; }
+  hasLayer(layer) { return this.layers.has(layer); }
 }
 
 async function main() {
@@ -82,13 +87,16 @@ async function main() {
           getBounds:()=>({getWest:()=>mapBounds.west,getEast:()=>mapBounds.east,getSouth:()=>mapBounds.south,getNorth:()=>mapBounds.north}),
           invalidateSize(){}, fitBounds(bounds){this.fitted=bounds;this.fire("moveend",{});}, panTo(){},
           hasLayer(layer){return this.layers.has(layer);},
+          getContainer(){return this.container||=new Element();},
+          panes:{}, createPane(name){return this.panes[name]=new Element();}, getPane(name){return this.panes[name];},
           removeLayer(layer){this.layers.delete(layer);},
           distance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1])*111000;},
         };
       },
-      tileLayer:()=>new Layer(), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
+      tileLayer:(url,options)=>Object.assign(new Layer(),{url,options,opacity:options?.opacity??1}), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
       circleMarker:()=>new Layer(), marker:()=>new Layer(), divIcon:()=>({}),
-      control:{layers:()=>new Layer()},
+      control:{layers:()=>Object.assign(new Layer(),{getContainer:()=>new Element()})},
+      DomEvent:{disableClickPropagation(){},disableScrollPropagation(){}},
     },
     async fetch(url, options) {
       assert.ok(mapCount>0, "The map must be created before any API request.");
@@ -130,9 +138,6 @@ async function main() {
     assert.ok(manualTools.includes(`id="${id}"`),`${id} must be folded into the collapsed Manual loading and caches section.`);
   for(const url of ["tile.openstreetmap.org","service.pdok.nl/hwh/luchtfotorgb","World_Imagery/MapServer"])
     assert.ok(html.includes(url),`Basemap ${url} must be offered in the map layer control.`);
-  const mapLegend=html.split('aria-label="Observation map legend"')[1].split("</div>")[0];
-  for(const label of ["Salinity analysis site (ANA)","Salinity geophysical site","Salinity analysis + geophysics"])
-    assert.ok(mapLegend.includes(label),"Salinity symbols must appear in the visible legend directly below the map.");
   const script=html.split("<script>")[1].split("</script>")[0];
   new vm.Script(script).runInContext(context);
   const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
@@ -145,6 +150,44 @@ async function main() {
     await flush();
   };
   assert.equal(mapCount,1);
+  // The layer selection and legend float on the map; the legend lists only ticked layers.
+  const mapPanels=vm.runInContext("map.getContainer().children",context);
+  assert.deepEqual(JSON.parse(JSON.stringify(mapPanels.map(panel=>panel.id))),["map-layers-panel","map-legend-panel"]);
+  const legendLabels=()=>JSON.parse(vm.runInContext("JSON.stringify(mapLegendEntries().map(([label])=>label))",context));
+  assert.deepEqual(legendLabels(),[],"With no data layer ticked, the legend lists nothing.");
+  vm.runInContext("map.layers.add(headMarkers);map.fire('overlayadd',{layer:headMarkers})",context);
+  assert.deepEqual(legendLabels(),["Groundwater well, BRO (filters with data since 2000)",
+    "Groundwater well only in the DINO archive","Under review"]);
+  vm.runInContext("map.layers.add(salinityMarkers)",context);
+  for(const label of ["Salinity analysis site (ANA)","Salinity geophysical site","Salinity analysis + geophysics"])
+    assert.ok(legendLabels().includes(label),"Salinity symbols must appear in the legend when their layer is shown.");
+  assert.ok(!legendLabels().includes("BHR-G geological borehole"),"Unticked borehole layer must not be in the legend.");
+  vm.runInContext("map.layers.delete(headMarkers);map.layers.delete(salinityMarkers);map.fire('overlayremove',{})",context);
+  // Paleogeography: a time slice in a floating panel, over the basemap; the legend lists that
+  // slice's units.
+  vm.runInContext(`paleo.data={status:"ok",version:"v1",river_colour:"#1f4f8c",source:"Vos et al.",slices:[
+    {year:-9000,label:"9000 BC",rivers:false,legend:[{label:"Veengebied",colour:"#A15452"}]},
+    {year:2000,label:"2000 AD",rivers:true,legend:[{label:"Stuifzand",colour:"#BED2FF"},{label:"Veengebied",colour:"#A15452"}]}]};
+    map.layers.add(paleoGroup);map.fire("overlayadd",{layer:paleoGroup});`,context);
+  await flush();
+  assert.equal(vm.runInContext("paleo.layer.url",context),"/api/paleo/tiles/2000/{z}/{x}/{y}.png?v=v1","Paleo starts at the present.");
+  assert.deepEqual(legendLabels(),["Paleogeography 2000 AD","Stuifzand","Veengebied","Waterlopen (watercourses)"]);
+  vm.runInContext("selectPaleoSlice(0)",context);
+  assert.equal(vm.runInContext("paleo.layer.url",context),"/api/paleo/tiles/-9000/{z}/{x}/{y}.png?v=v1");
+  assert.deepEqual(legendLabels(),["Paleogeography 9000 BC","Veengebied"],"The legend follows the time slice.");
+  assert.equal(vm.runInContext("paleo.layer.opacity",context),.7);
+  vm.runInContext("paleo.controls.opacity.value='40';paleo.controls.opacity.handlers.input[0]()",context);
+  assert.equal(vm.runInContext("paleo.layer.opacity",context),.4,"The opacity slider sets the paleogeography's opacity.");
+  assert.equal(vm.runInContext("map.getPane('paleo').style.zIndex",context),"250","Paleogeography is drawn over the basemap.");
+  vm.runInContext("map.layers.delete(paleoGroup);map.fire('overlayremove',{layer:paleoGroup})",context);
+  assert.equal(vm.runInContext("paleo.panel.panel.style.display",context),"none");
+  assert.deepEqual(legendLabels(),[]);
+  // A folded panel hides its body; the fold button toggles it.
+  const legendPanel=mapPanels[1],fold=legendPanel.children[0].children[1];
+  assert.equal(legendPanel.className,"map-panel");
+  fold.handlers.click[0]();
+  assert.equal(legendPanel.className,"map-panel collapsed");
+  fold.handlers.click[0]();
   for(const layer of ["boreMarkers","headMarkers","salinityMarkers"])
     assert.equal(vm.runInContext(`map.hasLayer(${layer})`,context),false,
       `${layer} must start unchecked; the map opens with all data-type layers off.`);
@@ -943,6 +986,20 @@ async function main() {
   vm.runInContext('map.fire("dblclick",{});',context);element("undo").onclick();
   vm.runInContext('map.fire("click",{latlng:{lat:52.25,lng:4.45}});',context);
   assert.equal(line().length,2,"After Undo, clicks add points again.");
+  // While drawing, a vertex can be picked up and moved; the click ending the drag adds nothing.
+  assert.equal(element("map").dataset.drawing,"true");
+  vm.runInContext('startVertexDrag(0,{originalEvent:{button:0}});map.fire("mousemove",{latlng:{lat:52.22,lng:4.42}});'
+    +'map.fire("mousemove",{latlng:{lat:52.23,lng:4.43}});map.fire("mouseup",{});map.fire("click",{latlng:{lat:52.23,lng:4.43}});',context);
+  assert.deepEqual(line(),[[52.23,4.43],[52.25,4.45]],"Dragging a vertex moves it, without adding one at the drop point.");
+  assert.equal(vm.runInContext("vertexDrag",context),null);
+  // A press without movement is no drag; a finished line's vertices cannot be moved.
+  vm.runInContext('startVertexDrag(1,{});map.fire("mouseup",{});',context);
+  assert.deepEqual(line(),[[52.23,4.43],[52.25,4.45]]);
+  vm.runInContext('map.fire("dblclick",{});startVertexDrag(0,{});map.fire("mousemove",{latlng:{lat:52.0,lng:4.0}});map.fire("mouseup",{});',context);
+  assert.deepEqual(line(),[[52.23,4.43],[52.25,4.45]],"A finished line's vertices are fixed.");
+  assert.equal(element("map").dataset.drawing,"false");
+  element("undo").onclick();element("clear").onclick();
+  vm.runInContext('map.fire("click",{latlng:{lat:52.31,lng:4.51}});map.fire("click",{latlng:{lat:52.25,lng:4.45}});',context);
 
   // A heads download for a superseded line must not block the new line: the page cancels the
   // old server job and immediately requests heads for the current line.

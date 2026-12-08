@@ -36,6 +36,8 @@ PATHS = {
     "lhm_zarr": "LHM_ZARR_DIR",
     "lhm_dir": "LHM_DIR",
     "lhm_topbot": "LHM_TOPBOT_PATH",
+    "paleo_gpkg": "PALEO_GPKG_PATH",
+    "paleo_dir": "PALEO_DIR",
     "cache_dir": "HYDROGEOLOGY_CACHE_DIR",
 }
 
@@ -49,6 +51,7 @@ SOURCES = {
     "salinity": "NHI 3D chloride and salinity measurements (local files)",
     "lhm": "LHM fresh-salt model results (local zarr store)",
     "nomenclator": "DINOloket stratigraphic nomenclator (age and depositional environment)",
+    "paleo": "Paleogeographic maps of the Netherlands, Vos et al. (local GeoPackage)",
 }
 
 

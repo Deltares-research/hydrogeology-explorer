@@ -57,6 +57,34 @@
     .profile-crosshair::before, .profile-crosshair::after { content: ""; position: absolute; background: #bf164f; }
     .profile-crosshair::before { width: 28px; height: 2px; left: -6px; top: 7px; }
     .profile-crosshair::after { width: 2px; height: 28px; left: 7px; top: -6px; }
+    /* Floating map panels (layer selection, legend): on top of the map, draggable by their
+       title bar, foldable. */
+    .map-panel { position: absolute; z-index: 1000; background: rgba(255,255,255,.96); border: 1px solid #aac0c7;
+      border-radius: 8px; box-shadow: 0 2px 8px rgba(15,23,42,.2); font-size: 12px; cursor: default;
+      max-width: min(300px, calc(100% - 20px)); }
+    .map-panel-head { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; background: #f0f6f7;
+      border-radius: 8px 8px 0 0; font-weight: 600; cursor: move; touch-action: none; user-select: none; }
+    .map-panel.collapsed .map-panel-head { border-radius: 8px; }
+    .map-panel-head span { flex: 1; }
+    .map-panel-head button { padding: 0 6px; border: 0; background: none; font-size: 14px; line-height: 1.5; }
+    .map-panel-body { padding: 6px 10px 8px; max-height: 45vh; overflow: auto; }
+    .map-panel.collapsed .map-panel-body { display: none; }
+    .map-panel .leaflet-control-layers { box-shadow: none; border: 0; margin: 0; padding: 0; background: none; }
+    .map-legend-list { display: grid; gap: 4px; }
+    /* While a line is being drawn, its vertices can be picked up and moved. */
+    #map[data-drawing="true"] .line-vertex { cursor: grab; }
+    #map[data-dragging-vertex="true"], #map[data-dragging-vertex="true"] .line-vertex { cursor: grabbing; }
+    .map-legend-list .swatch { border-radius: 50%; }
+    .map-legend-list .swatch.square { border-radius: 2px; border: 1px solid rgba(0,0,0,.25); }
+    .map-legend-list .swatch.line { height: 3px; border-radius: 0; }
+    .map-legend-list .legend-heading { font-weight: 600; margin-top: 4px; }
+    .paleo-controls { display: grid; gap: 6px; min-width: 220px; }
+    .paleo-controls label { margin: 0; font-size: 12px; }
+    .paleo-controls input[type=range] { width: 100%; padding: 0; }
+    .paleo-controls select { padding: 3px; font-size: 12px; }
+    .paleo-step { display: flex; align-items: center; gap: 6px; }
+    .paleo-step button { padding: 1px 7px; }
+    .paleo-step strong { flex: 1; text-align: center; font-size: 14px; }
     .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin: 12px 0; }
     .swatch { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: middle; }
     .table-wrap { overflow-x: auto; }
@@ -76,7 +104,7 @@
 <div id="app-config" data-sources="{}" hidden></div>
 <header>
   <h1>Hydrogeological system analysis</h1>
-  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model</p>
+  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography</p>
 </header>
 <main>
   <div class="workspace">
@@ -90,16 +118,6 @@
         <button id="example" disabled>Example near map centre</button>
         <button id="fit-bores" disabled>Zoom to boreholes</button>
         <span id="line-info" class="muted">No line selected</span>
-      </div>
-      <div class="legend" aria-label="Observation map legend">
-        <span><i class="swatch" style="background:#8c3a9d"></i>BHR-G geological borehole</span>
-        <span><i class="swatch" style="background:#df7b21"></i>BHR-GT geotechnical coring</span>
-        <span><i class="swatch" style="background:#2a9d6f"></i>BHR-P pedological/soil boring</span>
-        <span><i class="swatch" style="border:2px solid #b45309"></i>Under review</span>
-        <span><i class="swatch" style="background:#1261a0"></i>Groundwater filter with data since 2000</span>
-        <span><i class="swatch" style="background:#b83280"></i>Salinity analysis site (ANA)</span>
-        <span><i class="swatch" style="background:#795548"></i>Salinity geophysical site</span>
-        <span><i class="swatch" style="background:#5b21b6"></i>Salinity analysis + geophysics</span>
       </div>
       <details id="map-status-details">
         <summary id="map-status-summary">Map data status and sources</summary>
@@ -445,17 +463,46 @@ function lineInfoText() {
 }
 function finishLine() {
   if(coordinates.length<2)return;
-  lineFinished=true;$("line-info").textContent=lineInfoText();
+  lineFinished=true;$("map").dataset.drawing="false";$("line-info").textContent=lineInfoText();
 }
-function updateLine() {
-  resetSectionView(false);
+function drawLineMarkers() {
   drawn.setLatLngs(coordinates); markers.clearLayers();
+  $("map").dataset.drawing=String(!lineFinished&&coordinates.length>0);
   coordinates.forEach((point,index) => {
-    L.circleMarker(point,{radius:5,color:"#075f70",fillOpacity:1}).addTo(markers);
+    L.circleMarker(point,{radius:5,color:"#075f70",fillOpacity:1,className:"line-vertex"})
+      .on("mousedown",event=>startVertexDrag(index,event)).addTo(markers);
     if(index===0 || index===coordinates.length-1)
       L.marker(point,{interactive:false,icon:L.divIcon({className:"",html:`<b style="background:white;padding:2px 6px;border:1px solid #075f70">${index===0?"A":"B"}</b>`})}).addTo(markers);
   });
   $("line-info").textContent=lineInfoText();
+}
+// Pick up a vertex of an unfinished line and move it: the line follows the pointer, and the
+// change is applied (as any line change) when the button is released. A finished line is fixed.
+let vertexDrag=null,suppressMapClickUntil=0;
+function startVertexDrag(index,event) {
+  if(lineFinished||busy||event?.originalEvent?.button>0)return;
+  vertexDrag={index,moved:false};
+  map.dragging?.disable();
+  $("map").dataset.draggingVertex="true";
+  if(event?.originalEvent)L.DomEvent.preventDefault?.(event.originalEvent);
+}
+function moveVertex(latlng) {
+  if(!vertexDrag)return;
+  vertexDrag.moved=true;
+  coordinates=coordinates.map((point,index)=>index===vertexDrag.index?[latlng.lat,latlng.lng]:point);
+  drawLineMarkers();
+}
+function endVertexDrag() {
+  if(!vertexDrag)return;
+  const moved=vertexDrag.moved;vertexDrag=null;
+  map.dragging?.enable();
+  $("map").dataset.draggingVertex="false";
+  // The click that ends a drag must not also add a vertex at the drop point.
+  if(moved){suppressMapClickUntil=Date.now()+400;updateLine();}
+}
+function updateLine() {
+  resetSectionView(false);
+  drawLineMarkers();
   syncControls();
   $("results").hidden=true; report=null; geologyFailed=false; autoLoadGeneration++;
   clearSalinity();
@@ -1557,6 +1604,164 @@ function clearHeads() {
   if(headLocations)renderHeadLocations();
   renderCombined();
 }
+const HEAD_BRO_COLOUR="#1261a0",HEAD_DINO_COLOUR="#17a2b8";
+// Map legend entries per data layer; only layers ticked in the Map layers panel are listed.
+const MAP_LEGEND=[
+  [()=>boreMarkers,[["BHR-G geological borehole","#8c3a9d"],["BHR-GT geotechnical coring","#df7b21"],["BHR-P pedological/soil boring","#2a9d6f"]]],
+  [()=>headMarkers,[["Groundwater well, BRO (filters with data since 2000)",HEAD_BRO_COLOUR],["Groundwater well only in the DINO archive",HEAD_DINO_COLOUR]]],
+  [()=>salinityMarkers,[["Salinity analysis site (ANA)","#b83280"],["Salinity geophysical site","#795548"],["Salinity analysis + geophysics","#5b21b6"]]],
+];
+// Entries are [label, colour, shape]: circle (markers, default), outline, square (areas),
+// line or heading.
+function mapLegendEntries() {
+  const shown=layer=>layer&&map?.hasLayer(layer);
+  const entries=MAP_LEGEND.filter(([layer])=>shown(layer())).flatMap(([,items])=>items);
+  if(shown(boreMarkers)||shown(headMarkers))entries.push(["Under review","#b45309","outline"]);
+  const slice=paleo.data?.slices?.[paleo.index];
+  if(shown(paleoGroup)&&slice){
+    entries.push([`Paleogeography ${slice.label}`,null,"heading"]);
+    slice.legend.forEach(item=>entries.push([item.label,item.colour,"square"]));
+    if(slice.rivers)entries.push(["Waterlopen (watercourses)",paleo.data.river_colour,"line"]);
+  }
+  return entries;
+}
+function renderMapLegend() {
+  const body=mapLegendPanel?.body;if(!body)return;
+  const entries=mapLegendEntries();
+  if(!entries.length){body.replaceChildren(text("span","No data layers shown. Tick one under Map layers.","muted"));return;}
+  const list=document.createElement("div");list.className="map-legend-list";
+  for(const [label,colour,shape="circle"] of entries){
+    if(shape==="heading"){list.append(text("span",label,"legend-heading"));continue;}
+    const item=document.createElement("span"),swatch=document.createElement("i");
+    swatch.className=`swatch${shape==="square"||shape==="line"?` ${shape}`:""}`;
+    if(shape==="outline")swatch.style.border=`2px solid ${colour}`;else swatch.style.backgroundColor=colour;
+    item.append(swatch,document.createTextNode(label));list.append(item);
+  }
+  body.replaceChildren(list);
+}
+// A panel floating on the map: drag it by its title bar, fold it with its button. Position and
+// folded state are remembered in this browser (when storage is available).
+function mapPanel(id,title,corner) {
+  const container=map.getContainer();
+  const panel=document.createElement("div"),head=document.createElement("div"),body=document.createElement("div");
+  const toggle=document.createElement("button");toggle.type="button";
+  panel.id=id;head.className="map-panel-head";body.className="map-panel-body";
+  head.append(text("span",title),toggle);panel.append(head,body);container.append(panel);
+  L.DomEvent.disableClickPropagation(panel);L.DomEvent.disableScrollPropagation(panel);
+  const key=`map-panel:${id}`;
+  let state={};try{state=JSON.parse(localStorage.getItem(key)||"{}")||{};}catch{state={};}
+  const save=()=>{try{localStorage.setItem(key,JSON.stringify(state));}catch{}};
+  const setCollapsed=collapsed=>{
+    state.collapsed=collapsed;panel.className=`map-panel${collapsed?" collapsed":""}`;
+    toggle.textContent=collapsed?"▸":"▾";toggle.title=collapsed?`Show ${title.toLowerCase()}`:`Hide ${title.toLowerCase()}`;
+    toggle.setAttribute("aria-expanded",String(!collapsed));
+  };
+  // Keep the panel inside the map, also after the map resizes.
+  const place=(x,y)=>{
+    const maxX=Math.max(0,container.clientWidth-panel.offsetWidth),maxY=Math.max(0,container.clientHeight-head.offsetHeight);
+    state.x=Math.round(Math.min(Math.max(0,x),maxX));state.y=Math.round(Math.min(Math.max(0,y),maxY));
+    Object.assign(panel.style,{left:`${state.x}px`,top:`${state.y}px`,right:"auto",bottom:"auto"});
+  };
+  Object.assign(panel.style,Object.fromEntries(Object.entries(corner).map(([side,value])=>[side,`${value}px`])));
+  setCollapsed(state.collapsed??(container.clientWidth<600));
+  if(Number.isFinite(state.x)&&Number.isFinite(state.y))place(state.x,state.y);
+  toggle.addEventListener("click",()=>{setCollapsed(!state.collapsed);save();});
+  let drag=null;
+  head.addEventListener("pointerdown",event=>{
+    if(event.target===toggle||event.button>0)return;
+    drag={id:event.pointerId,dx:event.clientX-panel.offsetLeft,dy:event.clientY-panel.offsetTop};
+    head.setPointerCapture(event.pointerId);event.preventDefault();
+  });
+  head.addEventListener("pointermove",event=>{if(drag?.id===event.pointerId)place(event.clientX-drag.dx,event.clientY-drag.dy);});
+  const stop=event=>{if(drag?.id!==event.pointerId)return;drag=null;head.releasePointerCapture(event.pointerId);save();};
+  head.addEventListener("pointerup",stop);head.addEventListener("pointercancel",stop);
+  map.on("resize",()=>{if(Number.isFinite(state.x))place(state.x,state.y);});
+  return {panel,body};
+}
+let mapLegendPanel=null;
+// Paleogeographic maps (Vos et al.): one tile layer, its time slice chosen in a floating panel.
+// The paleogeography lies over the present-day basemap, with adjustable opacity.
+let paleoGroup=null;
+const paleo={data:null,index:0,opacity:.7,layer:null,panel:null,controls:null,identify:null,identifyTimer:null};
+function paleoTileUrl() {
+  const slice=paleo.data.slices[paleo.index];
+  return `/api/paleo/tiles/${slice.year}/{z}/{x}/{y}.png?v=${encodeURIComponent(paleo.data.version)}`;
+}
+function renderPaleoPanel() {
+  const {controls,data}=paleo;if(!controls)return;
+  if(!data){controls.slice.textContent="Loading...";return;}
+  if(data.status!=="ok"){controls.status.textContent=data.error||"Paleogeographic maps are unavailable.";controls.status.className="error";return;}
+  const slice=data.slices[paleo.index];
+  controls.slice.textContent=slice.label;
+  controls.range.value=String(paleo.index);
+  controls.previous.disabled=paleo.index===0;controls.next.disabled=paleo.index===data.slices.length-1;
+  controls.opacityLabel.textContent=`Opacity (${Math.round(paleo.opacity*100)}%)`;
+}
+function selectPaleoSlice(index) {
+  if(!paleo.data?.slices?.length)return;
+  paleo.index=Math.max(0,Math.min(paleo.data.slices.length-1,index));
+  paleo.layer?.setUrl(paleoTileUrl());
+  paleo.controls.cursor.textContent="";
+  renderPaleoPanel();renderMapLegend();
+}
+function buildPaleoPanel() {
+  paleo.panel=mapPanel("map-paleo-panel","Paleogeography",{right:10,bottom:24});
+  const box=document.createElement("div");box.className="paleo-controls";
+  const step=document.createElement("div");step.className="paleo-step";
+  const previous=text("button","◀"),next=text("button","▶"),slice=text("strong","");
+  previous.title="Earlier time slice";next.title="Later time slice";
+  step.append(previous,slice,next);
+  const range=document.createElement("input");range.type="range";range.min="0";range.step="1";
+  range.setAttribute("aria-label","Time slice");
+  const opacityLabel=text("label",""),opacity=document.createElement("input");
+  opacity.type="range";opacity.min="0";opacity.max="100";opacity.value=String(Math.round(paleo.opacity*100));
+  const cursor=text("span","","muted"),status=text("span","","muted");
+  box.append(step,range,opacityLabel,opacity,cursor,status);
+  paleo.panel.body.append(box);
+  paleo.controls={previous,next,slice,range,opacity,opacityLabel,cursor,status};
+  previous.addEventListener("click",()=>selectPaleoSlice(paleo.index-1));
+  next.addEventListener("click",()=>selectPaleoSlice(paleo.index+1));
+  range.addEventListener("input",()=>selectPaleoSlice(Number(range.value)));
+  opacity.addEventListener("input",()=>{paleo.opacity=Number(opacity.value)/100;paleo.layer?.setOpacity(paleo.opacity);renderPaleoPanel();});
+}
+async function showPaleo() {
+  if(!paleo.panel)buildPaleoPanel();
+  paleo.panel.panel.style.display="";
+  if(!paleo.data){
+    renderPaleoPanel();
+    try{
+      const response=await fetch("/api/paleo/slices");
+      paleo.data=response.status===200?await response.json():{status:"error",error:`Paleogeographic maps could not load (HTTP ${response.status}).`};
+    }catch(error){paleo.data={status:"error",error:`Paleogeographic maps could not load: ${error.message}`};}
+  }
+  if(paleo.data.status==="ok"&&paleo.data.slices.length&&!paleo.layer){
+    paleo.index=paleo.data.slices.length-1;  // start at the present (2000 AD)
+    paleo.controls.range.max=String(paleo.data.slices.length-1);
+    paleo.controls.status.textContent=paleo.data.source;
+    paleo.layer=L.tileLayer(paleoTileUrl(),{pane:"paleo",maxZoom:19,opacity:paleo.opacity,
+      attribution:"Paleogeografische kaarten: Vos et al."});
+  }
+  if(paleo.layer&&!paleoGroup.hasLayer?.(paleo.layer))paleoGroup.addLayer(paleo.layer);
+  renderPaleoPanel();renderMapLegend();
+}
+function hidePaleo() {
+  if(paleo.panel)paleo.panel.panel.style.display="none";
+}
+// The landscape unit under the cursor, shown in the panel (debounced; stale answers dropped).
+function identifyPaleo(latlng) {
+  if(!paleo.layer||!map.hasLayer(paleoGroup))return;
+  clearTimeout(paleo.identifyTimer);
+  paleo.identifyTimer=setTimeout(async()=>{
+    paleo.identify?.abort();const controller=new AbortController();paleo.identify=controller;
+    const slice=paleo.data.slices[paleo.index];
+    try{
+      const response=await fetch(`/api/paleo/identify?year=${slice.year}&lat=${latlng.lat}&lon=${latlng.lng}`,{signal:controller.signal});
+      const data=await response.json();
+      if(controller.signal.aborted||data.year!==paleo.data.slices[paleo.index].year)return;
+      paleo.controls.cursor.textContent=data.unit?`At cursor: ${data.unit}`:"At cursor: not mapped";
+    }catch{}
+  },200);
+}
 function renderHeadLocations() {
   const data=headLocations;
   headMarkers.clearLayers();
@@ -1594,12 +1799,12 @@ function renderHeadLocations() {
       return popup;
     };
     L.circleMarker([record.latitude,record.longitude],{renderer:boreRenderer,radius:6,
-      color:underReview?"#b45309":"#fff",weight:1.5,fillColor:dinoOnly?"#7c3aed":"#1261a0",fillOpacity:.9,bubblingMouseEvents:false})
+      color:underReview?"#b45309":"#fff",weight:1.5,fillColor:dinoOnly?HEAD_DINO_COLOUR:HEAD_BRO_COLOUR,fillOpacity:.9,bubblingMouseEvents:false})
       .bindTooltip(()=>text("span",`${record.well_id} / ${records.length} filter(s) with heads since 2000${dinoOnly?" / DINO archive only":records.some(filter=>filter.source==="dino")?" / partly DINO archive":""}${underReview?" / under review":""}`))
       .bindPopup(createPopup).addTo(headMarkers);
   }
   const dinoCount=data.locations.filter(record=>record.source==="dino").length;
-  $("map-head-status").textContent=`${data.locations.length} groundwater filters in the visible area have heads overlapping 2000-present (${data.locations.length-dinoCount} BRO dossiers, ${dinoCount} DINOloket archive only; purple markers are wells only in DINO). ${headReport?.filters.length||0} near-line series loaded.${data.failures.length?" Location inventory is incomplete; see search details.":""}`;
+  $("map-head-status").textContent=`${data.locations.length} groundwater filters in the visible area have heads overlapping 2000-present (${data.locations.length-dinoCount} BRO dossiers, ${dinoCount} DINOloket archive only; cyan markers are wells only in DINO). ${headReport?.filters.length||0} near-line series loaded.${data.failures.length?" Location inventory is incomplete; see search details.":""}`;
   $("map-head-status").className=data.status==="ok"?"muted":"warning";
   const details=$("map-head-sources");details.replaceChildren();
   details.append(text("p",`${data.source} | retrieved ${data.created} | ${data.searched_wells} BRO wells checked${data.searched_dino_wells?` | ${data.searched_dino_wells} DINO wells checked`:""} | EPSG:28992`));
@@ -2052,7 +2257,19 @@ $("download").onclick=()=>{
     if(sourceOn("boreholes"))overlays["BRO borehole locations"]=boreMarkers;
     if(sourceOn("heads"))overlays["Groundwater heads (2000-present)"]=headMarkers;
     if(sourceOn("salinity"))overlays["Salinity measurement locations"]=salinityMarkers;
-    L.control.layers(baseLayers,overlays,{collapsed:false}).addTo(map);
+    if(sourceOn("paleo")){
+      // Just above the basemap (tile pane, z-index 200), below the vector overlays.
+      const pane=map.createPane?.("paleo");if(pane)pane.style.zIndex="250";
+      paleoGroup=L.layerGroup();overlays["Paleogeography (Vos et al.)"]=paleoGroup;
+    }
+    const layerControl=L.control.layers(baseLayers,overlays,{collapsed:false}).addTo(map);
+    // The layer selection and the legend float on the map, draggable and foldable.
+    mapPanel("map-layers-panel","Map layers",{right:10,top:10}).body.append(layerControl.getContainer());
+    mapLegendPanel=mapPanel("map-legend-panel","Legend",{left:10,bottom:10});
+    renderMapLegend();
+    map.on("overlayadd overlayremove",renderMapLegend);
+    map.on("overlayadd",event=>{if(event.layer&&event.layer===paleoGroup)showPaleo();});
+    map.on("overlayremove",event=>{if(event.layer&&event.layer===paleoGroup)hidePaleo();});
     applySourceSwitches();
     map.on("overlayadd",event=>{
       if(event.layer===salinityMarkers){$("reload-salinity-locations").disabled=false;queueSalinityLocations();}
@@ -2065,8 +2282,12 @@ $("download").onclick=()=>{
         $("map-salinity-status").className="muted";
       }
     });
+    map.on("mousemove",event=>{moveVertex(event.latlng);identifyPaleo(event.latlng);});
+    map.on("mouseup",endVertexDrag);
+    // A release outside the map still ends a vertex drag.
+    document.addEventListener?.("mouseup",endVertexDrag);
     map.on("click",event=>{
-      if(busy)return;
+      if(busy||Date.now()<suppressMapClickUntil)return;
       const point=[event.latlng.lat,event.latlng.lng];
       // A finished line is kept: a stray click must not discard it and its section. Only
       // Clear line (or Undo, which reopens it) changes it. While drawing, clicks add vertices,

@@ -12,6 +12,8 @@ import logging
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -29,7 +31,7 @@ LOGGER = logging.getLogger(__name__)
 # arrives before warm-up finishes simply waits on Python's per-module import lock.
 BACKEND_MODULES = [
     "geology_section", "borelogs", "heads", "salinity", "geology_cache",
-    "dino_nomenclator", "lhm_model", "lhm_cache",
+    "dino_nomenclator", "lhm_model", "lhm_cache", "paleo",
 ]
 
 
@@ -171,8 +173,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_png(self, body: bytes, immutable: bool) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body)))
+        # Tile URLs carry the GeoPackage version (?v=...), so a versioned tile never changes.
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def paleo_get(self) -> None:
+        """Paleogeographic maps: GET slices (JSON), tiles (PNG) and identify (JSON)."""
+        if not config.enabled("paleo"):
+            self.send_json(403, {"error": "This data source is switched off in config.toml ([sources])."})
+            return
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        paleo = importlib.import_module("paleo")
+        try:
+            if url.path == "/api/paleo/slices":
+                self.send_json(200, paleo.slices())
+            elif match := re.fullmatch(r"/api/paleo/tiles/(-?\d+)/(\d+)/(\d+)/(\d+)\.png", url.path):
+                year, z, x, y = map(int, match.groups())
+                self.send_png(paleo.tile(year, z, x, y), immutable="v" in query)
+            elif url.path == "/api/paleo/identify":
+                value = lambda name: query.get(name, [""])[0]
+                self.send_json(200, paleo.identify(value("year"), float(value("lon")), float(value("lat"))))
+            else:
+                self.send_json(404, {"error": "Not found"})
+        except (ValueError, FileNotFoundError) as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception:
+            LOGGER.exception("Paleogeographic request failed: %s", self.path)
+            self.send_json(500, {"error": "Paleogeographic request failed; see the server log."})
+
     def do_GET(self) -> None:
-        if self.path.startswith("/api/jobs/"):
+        if self.path.startswith("/api/paleo/"):
+            self.paleo_get()
+        elif self.path.startswith("/api/jobs/"):
             identifier = self.path.removeprefix("/api/jobs/")
             with JOB_LOCK:
                 job = JOBS.get(identifier)

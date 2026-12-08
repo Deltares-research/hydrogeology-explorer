@@ -14,13 +14,19 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    the line; the section already loads and updates while you draw. A finished
    line is kept: map clicks no longer change it, so a stray click cannot discard
    the line or its section. Press **Clear line** to draw a new one (or **Undo
-   last point** to reopen and edit it).
+   last point** to reopen and edit it). While a line is still being drawn,
+   drag any of its points (the cursor shows a hand) to move it.
    Whether data has loaded does not matter: a fast (cached) load between two
    clicks no longer resets a line that is still being drawn. The line info
    below the map says whether the line is still being drawn or finished.
    The example button draws a finished line around the current map centre,
    initially RD 92841, 475148.
-   The map layer control offers three basemaps: **OpenStreetMap** (default),
+   Two panels float on the map: **Map layers** (basemap and data layers) and
+   the **Legend**, which lists only the data layers that are ticked. Drag a
+   panel by its title bar to move it, and use its arrow button to fold it
+   away; position and folded state are remembered in your browser (on a
+   narrow screen they start folded). The map layer control offers three
+   basemaps: **OpenStreetMap** (default),
    **Aerial photo (PDOK, current)** (the national high-resolution orthophoto,
    `Actueel_orthoHR`) and **Satellite (Esri World Imagery)**. The
    **Profile location** map beside the section uses the same basemap.
@@ -148,7 +154,7 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    only the locations and lithology logs that have been loaded. Button
    descriptions are available as mouseover tooltips to keep the sidebar compact.
 8. Blue map markers show groundwater wells whose filters have BRO dossier
-   coverage or DINOloket archive data overlapping 2000-present; purple markers
+   coverage or DINOloket archive data overlapping 2000-present; cyan markers
    are wells that exist only in the DINO archive (not in BRO). Enable
    **Groundwater heads (2000-present)**
    in the map layer control to show them (unchecked by default). A well popup
@@ -199,8 +205,8 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
 13. In the overview map's layer control, enable **Salinity measurement
     locations** to browse the full visible extent without drawing a line.
     Pink sites contain groundwater analyses (ANA), brown sites geophysical
-    estimates, and purple sites both methods. These three symbols are always
-    included in the legend directly below the overview map. Depth/method records sharing
+    estimates, and purple sites both methods. These three symbols appear in the
+    map's Legend panel while the layer is ticked. Depth/method records sharing
     the same site name and RD coordinates are grouped into one marker.
     Popups show source typecodes, record counts and available elevation range.
     They intentionally do not claim a current salinity value.
@@ -907,6 +913,44 @@ Geological
 interpretations remain model-only; observations are not automatically used to
 validate them. BHR-G, BHR-GT and BHR-P boreholes are all included; CPTs and
 legacy DINO-only records (never migrated into BRO) are not.
+
+## Paleogeographic maps (Vos et al.)
+
+The paleogeographic maps of the Netherlands (P.C. Vos and co-authors; Deltares, RCE, TNO)
+show the landscape at 13 moments, from 9000 BC to 2000 AD.
+
+1. Tick **Paleogeography (Vos et al.)** in the **Map layers** panel. A **Paleogeography**
+   panel opens on the map (movable and foldable like the other panels); it starts at
+   2000 AD.
+2. Step through the time slices with the slider or the arrow buttons. The **Legend**
+   lists the landscape units that occur in the selected slice, in the published colours
+   (`sld/paleogeografischekaarten_landschappen.sld`), plus the watercourses (dark blue
+   lines; there are none for 9000 BC). The legend keeps the published Dutch unit names.
+3. The paleogeography is drawn over the present-day basemap; the opacity slider sets how
+   much of the basemap shows through. Any basemap can be used.
+4. Moving the mouse over the map shows the unit under the cursor (**At cursor**).
+
+### Storage and tiling
+
+The source shapefiles (about 350 MB, RD New) are slow to draw: single polygons have up to
+~100,000 vertices and span tens of kilometres. `pixi run convert-paleo` converts them once
+into a GeoPackage (`[paths] paleo_gpkg`; QGIS opens it too):
+
+- reprojected to Web Mercator, the map's tile grid;
+- three detail levels: simplified by 150 m for zoom 8 and lower, by 15 m for zoom 9-11,
+  and full detail from zoom 12;
+- every polygon and watercourse split along a regular grid (100, 25 and 5 km for the three
+  levels), so a map tile reads only small pieces through the GeoPackage's spatial index;
+- one table per time slice and level, plus `paleo_slices` with each slice's units.
+
+Features without a `legenda` value (14 in 3850 BC, 44 in 5500 BC) are left out; an unknown
+code stops the conversion. *Buitenland* (outside the Netherlands) is not filled.
+
+The server draws 256-pixel PNG tiles from it on request (2x supersampled for smooth edges)
+and keeps them in `paleo-tiles.sqlite3` in the cache folder. Tile URLs carry the
+GeoPackage's version, so re-converting replaces both cached and browser-cached tiles.
+Stop the explorer before re-converting: Windows cannot replace the GeoPackage while the
+explorer has it open (the conversion then says so and keeps its result next to it).
 
 ## Groundwater heads and flow interpretation
 
