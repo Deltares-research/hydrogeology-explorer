@@ -104,7 +104,7 @@
 <div id="app-config" data-sources="{}" hidden></div>
 <header>
   <h1>Hydrogeological system analysis</h1>
-  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography</p>
+  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography + AHN</p>
 </header>
 <main>
   <div class="workspace">
@@ -332,6 +332,7 @@ let autoLoadGeneration=0,autoLoadTimer=null;
 let geologyPromise=null,geologyFailed=false;
 let salinityPromise=null,salinityFailed=false;
 let lhmPromise=null,lhmFailed=false;
+let ahnProfile=null,ahnPromise=null,ahnFailed=false;
 let headsPromise=null,headsPromiseGeneration=-1,headsFailed=false;
 let boreholeAutoPromise=null;
 const boreholeAutoFailedIds=new Set();
@@ -505,6 +506,7 @@ function updateLine() {
   drawLineMarkers();
   syncControls();
   $("results").hidden=true; report=null; geologyFailed=false; autoLoadGeneration++;
+  ahnProfile=null;ahnFailed=false;
   clearSalinity();
   clearLhm();
   clearHeads();
@@ -971,11 +973,11 @@ function renderCombined() {
   const defs=svgElement("defs"),clip=svgElement("clipPath",{id:"section-clip"});
   clip.append(svgElement("rect",{x:70,y:20,width:1030,height:340}));defs.append(clip);svg.append(defs);
   if(mode==="salinity"){
-    renderSalinitySection({svg,px,py,parent,view},section);
+    renderSalinitySection({svg,px,py,parent,view},section);renderAhnProfile(svg,px,py,parent,view);
     wireSectionPointer(svg,view,section);renderLocator(section);return;
   }
   if(mode==="lhm"){
-    renderLhmSection({svg,px,py,parent,view},section);
+    renderLhmSection({svg,px,py,parent,view},section);renderAhnProfile(svg,px,py,parent,view);
     wireSectionPointer(svg,view,section);renderLocator(section);return;
   }
   const entries=new Map(),layers={};
@@ -983,7 +985,7 @@ function renderCombined() {
   // heads stay interactive SVG on top. Cell tooltips are built only for the hovered cell.
   const cellImage=svgElement("image",{x:70,y:20,width:1030,height:340,preserveAspectRatio:"none","data-source":"model-cells"});
   svg.append(cellImage);
-  for(const name of ["boreholes","heads"]){
+  for(const name of ["ahn","boreholes","heads"]){
     layers[name]=svgElement("g",{"data-source":name,"clip-path":"url(#section-clip)"});
     svg.append(layers[name]);
   }
@@ -1063,6 +1065,8 @@ function renderCombined() {
       title:`${record.id} (${headSource(record)}) | median h=${record.median_m_nap.toFixed(2)} m NAP | screen ${record.screen_bottom_m_nap.toFixed(2)} to ${record.screen_top_m_nap.toFixed(2)} m NAP | n=${record.count} | ${record.offset_m.toFixed(0)} m off-line`}));
     if(record.distance_m>=view.left&&record.distance_m<=view.right&&record.screen_top_m_nap>=view.bottom&&record.screen_bottom_m_nap<=view.top)headCount++;
   }
+  // Ground level over the model cells, under the borehole and head symbols.
+  renderAhnProfile(layers.ahn,px,py,parent,view);
   legend(parent,Array.from(entries));
   if(visible)legend(parent,[["BRO observed sand","#efc451"],["BRO observed clay","#6fa76a"],["BRO observed peat","#8a593b"],["BRO observed loam","#b4b578"],["BRO observed gravel","#d17678"],["BRO other / unclassified","#b9c3c8"]]);
   if(medians.length)legend(parent,[[`Median head low (${headMin.toFixed(2)} m NAP)`,headColour(headMin,headMin,headMax)],[`Median head high (${headMax.toFixed(2)} m NAP)`,headColour(headMax,headMin,headMax)],["Monitoring screen","#1261a0"]]);
@@ -1071,7 +1075,8 @@ function renderCombined() {
     geotop?.status==="ok"?"GeoTOP loaded":"GeoTOP not loaded / unavailable",
     boreReport?`${boreReport.boreholes.length} observed borelogs; ${visible} NAP intervals visible`:"Borelogs not loaded",
     headReport?`${headReport.filters.length} groundwater filters; ${headCount} screens visible`:"Heads not loaded",
-  ].join(" | ");
+    ahnStatusText(),
+  ].filter(Boolean).join(" | ");
   wireSectionPointer(svg,view,section,(distance,elevation)=>modelCellTooltip(distance,elevation,mode));
   renderLocator(section);
 }
@@ -1441,6 +1446,40 @@ async function loadSalinity(isCurrent=()=>true) {
     salinityReport=data;renderSalinity();return data;
   }catch(error){$("salinity-status").textContent=`Salinity load failed: ${error.message}`;$("salinity-status").className="error";throw error;}
 }
+// AHN ground level along the line (PDOK, ~5 m samples): drawn as a line in every section mode.
+function loadAhnOnce() {
+  if(!ahnPromise){
+    const generation=autoLoadGeneration;
+    ahnPromise=requestData("/api/ahn-profile",{coordinates:coordinates.map(([lat,lon])=>[lon,lat])},
+      ()=>{},()=>generation===autoLoadGeneration)
+      .then(data=>{ahnProfile=data;if(data.status!=="ok")ahnFailed=true;renderCombined();})
+      .catch(error=>{if(error?.name!=="AbortError"){ahnFailed=true;ahnProfile={status:"unavailable",error:error.message};renderCombined();}})
+      .finally(()=>{ahnPromise=null;});
+  }
+  return ahnPromise;
+}
+function renderAhnProfile(svg,px,py,parent,view) {
+  if(ahnProfile?.status!=="ok")return;
+  const {distance,elevation}=ahnProfile;
+  // Gaps where AHN has no data (buildings, water); only the visible stretch is drawn.
+  let path="",open=false;
+  for(let i=0;i<distance.length;i++){
+    const z=elevation[i];
+    if(z===null||distance[i]<view.left-ahnProfile.spacing_m||distance[i]>view.right+ahnProfile.spacing_m){open=false;continue;}
+    path+=`${open?"L":"M"}${px(distance[i]).toFixed(1)} ${py(z).toFixed(1)}`;open=true;
+  }
+  if(!path)return;
+  const line=svgElement("path",{d:path,fill:"none",stroke:AHN_SECTION_COLOUR,"stroke-width":1.6,"stroke-linejoin":"round",
+    "clip-path":"url(#section-clip)","data-source":"ahn-ground-level","pointer-events":"none"});
+  svg.append(line);
+  legend(parent,[[`AHN ground level (DTM, averaged per ${ahnProfile.resolution_m} m; ${ahnProfile.minimum} to ${ahnProfile.maximum} m NAP)`,AHN_SECTION_COLOUR]]);
+}
+function ahnStatusText() {
+  if(!sourceOn("ahn"))return null;
+  if(ahnProfile?.status==="ok")return "AHN ground level loaded";
+  if(ahnProfile)return `AHN ground level unavailable${ahnProfile.error?` (${ahnProfile.error})`:""}`;
+  return "AHN ground level loading";
+}
 function loadSalinityOnce() {
   if(!salinityPromise){
     salinityFailed=false;
@@ -1605,6 +1644,13 @@ function clearHeads() {
   renderCombined();
 }
 const HEAD_BRO_COLOUR="#1261a0",HEAD_DINO_COLOUR="#17a2b8";
+// AHN ground level (DTM, 0.5 m, rendered by PDOK at screen resolution). The legend condenses
+// PDOK's default style (47 classes from -8 to 350 m NAP) to a few representative classes.
+const AHN_WMS="https://service.pdok.nl/rws/ahn/wms/v1_0";
+const AHN_LEGEND=[["-5 m NAP or lower","#105284"],["-2 m","#18838c"],["0 m","#18a283"],["2 m","#0fbe50"],
+  ["5 m","#2be300"],["10 m","#b7f700"],["20 m","#fee500"],["50 m","#efa510"],["100 m or higher","#dd7721"]];
+let ahnLayer=null;
+const AHN_SECTION_COLOUR="#7a3e12";
 // Map legend entries per data layer; only layers ticked in the Map layers panel are listed.
 const MAP_LEGEND=[
   [()=>boreMarkers,[["BHR-G geological borehole","#8c3a9d"],["BHR-GT geotechnical coring","#df7b21"],["BHR-P pedological/soil boring","#2a9d6f"]]],
@@ -1617,6 +1663,10 @@ function mapLegendEntries() {
   const shown=layer=>layer&&map?.hasLayer(layer);
   const entries=MAP_LEGEND.filter(([layer])=>shown(layer())).flatMap(([,items])=>items);
   if(shown(boreMarkers)||shown(headMarkers))entries.push(["Under review","#b45309","outline"]);
+  if(shown(ahnLayer)){
+    entries.push(["AHN ground level (DTM)",null,"heading"]);
+    AHN_LEGEND.forEach(([label,colour])=>entries.push([label,colour,"square"]));
+  }
   const slice=paleo.data?.slices?.[paleo.index];
   if(shown(paleoGroup)&&slice){
     entries.push([`Paleogeography ${slice.label}`,null,"heading"]);
@@ -2195,6 +2245,7 @@ async function autoLoadNext(generation) {
   // Heads start together with the models: they run on their own server worker, and from the
   // disk cache they take a fraction of a second (medians only, no measurement series).
   if(sourceOn("heads")&&!headReport&&!headsFailed&&!headsPromise)loadHeadsOnce().catch(()=>{});
+  if(sourceOn("ahn")&&!ahnProfile&&!ahnFailed&&!ahnPromise)loadAhnOnce();
   const models=[];
   if(geologyOn()&&!report&&!geologyFailed)models.push(loadGeologyOnce());
   if(sourceOn("salinity")&&!salinityReport&&!salinityFailed)models.push(loadSalinityOnce());
@@ -2257,6 +2308,13 @@ $("download").onclick=()=>{
     if(sourceOn("boreholes"))overlays["BRO borehole locations"]=boreMarkers;
     if(sourceOn("heads"))overlays["Groundwater heads (2000-present)"]=headMarkers;
     if(sourceOn("salinity"))overlays["Salinity measurement locations"]=salinityMarkers;
+    if(sourceOn("ahn")){
+      // Over the basemap (zIndex within the tile pane), under the paleogeography.
+      ahnLayer=L.tileLayer.wms(AHN_WMS,{layers:"dtm_05m",styles:"",format:"image/png",transparent:true,
+        opacity:.75,zIndex:5,maxZoom:19,attribution:"AHN: Rijkswaterstaat / PDOK"})
+        .on("tileerror",()=>setStatus("AHN elevation tiles could not load from PDOK. Check internet access.",true));
+      overlays["AHN elevation (PDOK)"]=ahnLayer;
+    }
     if(sourceOn("paleo")){
       // Just above the basemap (tile pane, z-index 200), below the vector overlays.
       const pane=map.createPane?.("paleo");if(pane)pane.style.zIndex="250";

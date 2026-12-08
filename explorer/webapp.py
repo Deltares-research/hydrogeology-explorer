@@ -31,7 +31,7 @@ LOGGER = logging.getLogger(__name__)
 # arrives before warm-up finishes simply waits on Python's per-module import lock.
 BACKEND_MODULES = [
     "geology_section", "borelogs", "heads", "salinity", "geology_cache",
-    "dino_nomenclator", "lhm_model", "lhm_cache", "paleo",
+    "dino_nomenclator", "lhm_model", "lhm_cache", "paleo", "ahn",
 ]
 
 
@@ -54,6 +54,7 @@ refresh_geology_cache = _lazy("geology_cache", "refresh_geology_cache")
 refresh_nomenclator = _lazy("dino_nomenclator", "refresh_nomenclator")
 lhm_section = _lazy("lhm_model", "lhm_section")
 refresh_lhm_cache = _lazy("lhm_cache", "refresh_lhm_cache")
+ahn_profile = _lazy("ahn", "ahn_profile")
 
 
 # Reported with background-job progress, so the page can say why the first requests after a
@@ -96,6 +97,7 @@ ENDPOINT_SOURCES = {
     "/api/heads": "heads", "/api/head-locations": "heads", "/api/head-cache/refresh": "heads",
     "/api/locations": "boreholes", "/api/borehole": "boreholes",
     "/api/nomenclator/refresh": "nomenclator",
+    "/api/ahn-profile": "ahn",
 }
 
 
@@ -110,7 +112,7 @@ JOB_LOCK = threading.Lock()
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hydrogeology")
 # Local model sections get their own pool, so they never queue behind slow BRO network searches
 # (map locations, borelogs, heads) that share WORKERS.
-MODEL_PATHS = {"/api/section", "/api/salinity", "/api/lhm-section"}
+MODEL_PATHS = {"/api/section", "/api/salinity", "/api/lhm-section", "/api/ahn-profile"}
 MODEL_WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="hydrogeology-model")
 # Heads have their own worker, so a head download never waits behind borelog or map-location
 # searches on WORKERS (heads take precedence over borelogs). A superseded heads job is cancelled
@@ -293,6 +295,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/salinity-locations": retrieve_salinity_locations,
             "/api/lhm-section": lhm_section,
             "/api/lhm-cache/refresh": refresh_lhm_cache,
+            "/api/ahn-profile": ahn_profile,
         }
         if self.path not in readers:
             self.send_json(404, {"error": "Not found"})

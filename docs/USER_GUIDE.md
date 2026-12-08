@@ -952,6 +952,23 @@ GeoPackage's version, so re-converting replaces both cached and browser-cached t
 Stop the explorer before re-converting: Windows cannot replace the GeoPackage while the
 explorer has it open (the conversion then says so and keeps its result next to it).
 
+## AHN ground level
+
+The AHN (Actueel Hoogtebestand Nederland) comes from PDOK. It is switched on with
+`[sources] ahn` and needs internet access.
+
+- **Map layer.** Tick **AHN elevation (PDOK)** in the **Map layers** panel. It shows the
+  bare-ground DTM (`dtm_05m`) in PDOK's colour scheme, semi-transparent over the basemap
+  and under the paleogeography. PDOK renders it for the screen, so zoomed out each map
+  pixel averages many metres of ground; zoomed in it shows the 0.5 m detail. The **Legend**
+  lists a condensed selection of PDOK's 47 classes (-8 to 350 m NAP).
+- **Sections.** Every drawn line also loads the ground level along it, drawn as a brown
+  line in the geology, salinity and LHM sections. PDOK only offers the 0.5 m DTM, so the
+  explorer asks its coverage service (WCS) for a coarser grid that the server averages:
+  one sample every 5 m (lines longer than 20 km: 4000 samples, averaged over larger
+  cells). The line is fetched in ~1 km pieces in parallel; a 17 km line takes about 1.5 s.
+  Gaps in the line are places without AHN ground data, mostly buildings and water.
+
 ## Groundwater heads and flow interpretation
 
 - Uses BRO GMW characteristics to find monitoring wells and the GMW-relations

@@ -52,6 +52,7 @@ SOURCES = {
     "lhm": "LHM fresh-salt model results (local zarr store)",
     "nomenclator": "DINOloket stratigraphic nomenclator (age and depositional environment)",
     "paleo": "Paleogeographic maps of the Netherlands, Vos et al. (local GeoPackage)",
+    "ahn": "AHN ground-level elevation map layer (PDOK WMS)",
 }
 
 

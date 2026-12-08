@@ -93,7 +93,8 @@ async function main() {
           distance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1])*111000;},
         };
       },
-      tileLayer:(url,options)=>Object.assign(new Layer(),{url,options,opacity:options?.opacity??1}), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
+      tileLayer:Object.assign((url,options)=>Object.assign(new Layer(),{url,options,opacity:options?.opacity??1}),
+        {wms:(url,options)=>Object.assign(new Layer(),{url,options,wms:true,opacity:options?.opacity??1})}), polyline:()=>new Layer(), layerGroup:()=>new Layer(),
       circleMarker:()=>new Layer(), marker:()=>new Layer(), divIcon:()=>({}),
       control:{layers:()=>Object.assign(new Layer(),{getContainer:()=>new Element()})},
       DomEvent:{disableClickPropagation(){},disableScrollPropagation(){}},
@@ -181,6 +182,14 @@ async function main() {
   assert.equal(vm.runInContext("map.getPane('paleo').style.zIndex",context),"250","Paleogeography is drawn over the basemap.");
   vm.runInContext("map.layers.delete(paleoGroup);map.fire('overlayremove',{layer:paleoGroup})",context);
   assert.equal(vm.runInContext("paleo.panel.panel.style.display",context),"none");
+  assert.deepEqual(legendLabels(),[]);
+  // AHN ground level: a PDOK WMS layer (0.5 m DTM) over the basemap, with a condensed legend.
+  assert.equal(vm.runInContext("ahnLayer.wms&&ahnLayer.options.layers",context),"dtm_05m");
+  vm.runInContext("map.layers.add(ahnLayer);map.fire('overlayadd',{layer:ahnLayer})",context);
+  const ahnLabels=legendLabels();
+  assert.equal(ahnLabels[0],"AHN ground level (DTM)");
+  assert.deepEqual([ahnLabels[1],ahnLabels.at(-1)],["-5 m NAP or lower","100 m or higher"]);
+  vm.runInContext("map.layers.delete(ahnLayer);map.fire('overlayremove',{layer:ahnLayer})",context);
   assert.deepEqual(legendLabels(),[]);
   // A folded panel hides its body; the fold button toggles it.
   const legendPanel=mapPanels[1],fold=legendPanel.children[0].children[1];
@@ -667,6 +676,18 @@ async function main() {
     "REGIS/GeoTOP cells must be drawn as one image layer.");
   assert.ok(!sectionSvg().children.some(node=>["geotop","regis"].includes(node.attributes?.["data-source"])),
     "No per-cell SVG groups may be built for the model cells.");
+  // AHN ground level: one path over the model cells, with a gap where AHN has no data.
+  vm.runInContext(`ahnProfile={status:"ok",spacing_m:250,resolution_m:5,minimum:-1,maximum:2,
+    distance:[0,250,500,750,1000],elevation:[1,2,null,-1,0]};renderCombined();`,context);
+  const ahnGroup=sectionSvg().children.find(node=>node.attributes?.["data-source"]==="ahn");
+  const ahnPath=ahnGroup?.children.find(node=>node.attributes?.["data-source"]==="ahn-ground-level");
+  assert.ok(ahnPath,"The AHN ground level must be drawn in the geology section.");
+  assert.equal((ahnPath.attributes.d.match(/M/g)||[]).length,2,"A no-data sample splits the ground-level line.");
+  const sectionChildren=sectionSvg().children.map(node=>node.attributes?.["data-source"]);
+  assert.ok(sectionChildren.indexOf("model-cells")<sectionChildren.indexOf("ahn")&&
+    sectionChildren.indexOf("ahn")<sectionChildren.indexOf("boreholes"),"Ground level lies over the cells, under the symbols.");
+  assert.ok(vm.runInContext("ahnStatusText()",context).includes("loaded"));
+  vm.runInContext("ahnProfile=null;renderCombined();",context);
   assert.ok(cellText(0,0).includes("6: sand"));
   assert.ok(cellText(0,0).includes("stratigraphic unit 4050: Synthetic stratigraphic unit"));
   assert.ok(cellText(1,0).includes("stratigraphic unit unavailable"));

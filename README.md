@@ -11,6 +11,7 @@ Draw a line on a map of the Netherlands and see the hydrogeology along it, in on
   also as a movie;
 - **paleogeographic maps** of the Netherlands (Vos et al.): 13 time slices from 9000 BC to 2000 AD on
   the map, semi-transparent over the present-day map;
+- **AHN ground level** (PDOK): an elevation map layer, and the ground-level line in every section;
 - a geological summary of the section, with depositional age and environment from the DINOloket
   stratigraphic nomenclator.
 
@@ -65,6 +66,7 @@ GeoTOP and REGIS are then read online (slower), BRO and DINOloket as usual; the 
 | NHI salinity | local NetCDF + GeoPackage | `chloride_3d`, `salinity_measurements` |
 | LHM fresh-salt model | local zarr store (see below) | `lhm_zarr` (+ `lhm_topbot`) |
 | DINOloket nomenclator | internet, loaded once on request | - |
+| AHN ground level (map layer and section line) | internet (PDOK WMS/WCS) | - |
 | Paleogeographic maps (Vos et al.) | local GeoPackage, converted once (see below) | `paleo_gpkg` (+ `paleo_dir` to convert) |
 
 ### Paleogeographic maps

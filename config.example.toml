@@ -60,6 +60,7 @@ salinity = true      # NHI 3D chloride and salinity measurements (local files)
 lhm = true           # LHM fresh-salt model (local zarr store)
 nomenclator = true   # DINOloket stratigraphic nomenclator: age and depositional environment (internet)
 paleo = true         # Paleogeographic maps (Vos et al.), time slices on the map (local GeoPackage)
+ahn = true           # AHN ground-level elevation as a map layer (internet, PDOK)
 
 [map]
 # Where the map opens: RD New coordinates (m) and Leaflet zoom level (5-19).
