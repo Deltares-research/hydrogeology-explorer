@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import faulthandler
 import html
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+import itertools
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import json
@@ -138,6 +140,23 @@ class Job:
 
 JOBS: dict[str, Job] = {}
 STARTED = time.monotonic()
+# Work done directly while the browser waits (map tiles, cursor lookups), not as a background job.
+ACTIVE_LOCK = threading.Lock()
+ACTIVE: dict[int, tuple[str, float]] = {}
+ACTIVE_IDS = itertools.count()
+
+
+@contextmanager
+def tracked(label: str) -> Iterator[None]:
+    """Show a direct (non-job) piece of work in the server status while it runs."""
+    key = next(ACTIVE_IDS)
+    with ACTIVE_LOCK:
+        ACTIVE[key] = (label, time.monotonic())
+    try:
+        yield
+    finally:
+        with ACTIVE_LOCK:
+            ACTIVE.pop(key, None)
 # What each background request does, for the page's server-status line.
 JOB_LABELS = {
     "/api/section": "Geology section (GeoTOP, REGIS)",
@@ -166,13 +185,21 @@ def job_label(path: str, payload: dict) -> str:
 
 
 def server_status() -> dict:
-    """What the server is doing: running and queued background requests, and warm-up."""
+    """What the server is doing: running and queued background requests, direct work, and warm-up."""
     now = time.monotonic()
     with JOB_LOCK:
         pending = [(job.future.running(), job.label, now - (job.started or job.submitted))
                    for job in JOBS.values() if not job.future.done()]
     # Running: seconds since it started; queued: seconds it has been waiting.
     running = [{"label": label, "seconds": round(age)} for active, label, age in pending if active]
+    with ACTIVE_LOCK:
+        direct = list(ACTIVE.values())
+    grouped: dict[str, list[float]] = {}
+    for label, start in direct:
+        grouped.setdefault(label, []).append(now - start)
+    for label, ages in grouped.items():
+        name = f"{label} ({len(ages)} at once)" if len(ages) > 1 else label
+        running.append({"label": name, "seconds": round(max(ages))})
     queued = [{"label": label, "seconds": round(age)} for active, label, age in pending if not active]
     warming = not WARM_UP["done"]
     return {
@@ -247,10 +274,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, paleo.slices())
             elif match := re.fullmatch(r"/api/paleo/tiles/(-?\d+)/(\d+)/(\d+)/(\d+)\.png", url.path):
                 year, z, x, y = map(int, match.groups())
-                self.send_png(paleo.tile(year, z, x, y), immutable="v" in query)
+                with tracked(f"Paleogeography map tiles, {paleo.slice_label(year)}"):
+                    png = paleo.tile(year, z, x, y)
+                self.send_png(png, immutable="v" in query)
             elif url.path == "/api/paleo/identify":
                 value = lambda name: query.get(name, [""])[0]
-                self.send_json(200, paleo.identify(value("year"), float(value("lon")), float(value("lat"))))
+                with tracked("Paleogeography unit at the cursor"):
+                    found = paleo.identify(value("year"), float(value("lon")), float(value("lat")))
+                self.send_json(200, found)
             else:
                 self.send_json(404, {"error": "Not found"})
         except (ValueError, FileNotFoundError) as error:

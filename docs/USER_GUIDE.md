@@ -40,14 +40,15 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    resistance strip, REGIS aquitard shading, AHN ground level), and its
    **Legend** lists, per layer, what is drawn. Both are movable and foldable,
    and the ticks are remembered in your browser.
-   A circle left of the page title shows the server's state; once the title
+   A circle in the margin left of the page title shows the server's state; once the title
    is scrolled out of view, a thin line along the top of the window takes
    over. Green: live and idle. Yellow: working (also during start-up), or
    slow to answer. Red: not responding - the connection is refused twice in
    a row, or nothing has come back from the server for 45 s. Hover the circle
    or line to see what the server is working on now (with how long each has
-   been running) and what is lined up next (with how long each has been
-   waiting). When it is red, a message at the top says the server has stopped
+   been running, including paleogeography map tiles being drawn) and what is
+   lined up next (with how long each has been waiting).
+   When it is red, a message at the top says the server has stopped
    or crashed: restart it with `pixi run start` and reload the page.
    The manual **Reload/Load/Refresh cache** buttons are folded into a collapsed
    **Manual loading and caches** section under the analysis controls, since

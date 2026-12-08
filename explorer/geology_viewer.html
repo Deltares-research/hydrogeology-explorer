@@ -118,8 +118,9 @@
     .server-status { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 3000; background: #94a3b8; cursor: help; }
     .server-status::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; }
     .server-status[hidden] { display: none; }
-    .title-row { display: flex; align-items: center; gap: 14px; }
-    .server-status-dot { flex: none; width: 16px; height: 16px; border-radius: 50%; background: #94a3b8; cursor: help;
+    /* The circle sits in the header's left margin, centred beside the title and subtitle. */
+    header { position: relative; }
+    .server-status-dot { position: absolute; left: calc(2% - 8px); top: 50%; transform: translateY(-50%); width: 16px; height: 16px; border-radius: 50%; background: #94a3b8; cursor: help;
       border: 2px solid rgba(255,255,255,.8); }
     .server-status[data-state="live"], .server-status-dot[data-state="live"] { background: #16a34a; }
     .server-status[data-state="busy"], .server-status-dot[data-state="busy"],
@@ -138,7 +139,8 @@
 <div id="server-status-detail" class="server-status-detail" hidden></div>
 <div id="server-status-alert" class="server-status-alert" role="alert" hidden></div>
 <header>
-  <div class="title-row"><span id="server-status-dot" class="server-status-dot" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></span><h1>Hydrogeological system analysis</h1></div>
+  <span id="server-status-dot" class="server-status-dot" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></span>
+  <h1>Hydrogeological system analysis</h1>
   <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography + AHN</p>
 </header>
 <main>

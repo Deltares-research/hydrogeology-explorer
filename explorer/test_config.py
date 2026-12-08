@@ -130,6 +130,15 @@ class SourceSwitchServerTests(unittest.TestCase):
         with patch.dict(webapp.JOBS, {}, clear=True), patch.dict(webapp.WARM_UP, {"stage": "ready", "done": True}):
             self.assertEqual(json.loads(self.call("GET", "/api/status")[1])["status"], "idle")
 
+    def test_status_includes_direct_work_such_as_map_tiles(self):
+        with patch.dict(webapp.JOBS, {}, clear=True), patch.dict(webapp.WARM_UP, {"stage": "ready", "done": True}):
+            with webapp.tracked("Paleogeography map tiles, 2000 AD"), webapp.tracked("Paleogeography map tiles, 2000 AD"):
+                data = json.loads(self.call("GET", "/api/status")[1])
+                self.assertEqual(data["status"], "busy")
+                self.assertEqual([job["label"] for job in data["running"]],
+                                 ["Paleogeography map tiles, 2000 AD (2 at once)"])
+            self.assertEqual(json.loads(self.call("GET", "/api/status")[1])["status"], "idle")
+
     def test_section_needs_geotop_or_regis(self):
         with patch.object(config, "enabled", side_effect=lambda name: name not in {"geotop", "regis"}):
             status, _ = self.call("POST", "/api/section", "{}")
