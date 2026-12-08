@@ -39,6 +39,7 @@ class Layer {
   setOpacity(opacity) { this.opacity=opacity; return this; }
   setUrl(url) { this.url=url; return this; }
   addLayer(layer) { this.layers.add(layer); return this; }
+  removeLayer(layer) { this.layers.delete(layer); return this; }
   hasLayer(layer) { return this.layers.has(layer); }
 }
 
@@ -111,6 +112,16 @@ async function main() {
       }
       assert.ok(mapCount>0, "The map must be created before any API request.");
       if (url.startsWith("/api/paleo/identify")) return {ok:true,status:200,json:async()=>({year:Number(new URL(url,"http://x").searchParams.get("year")),unit:"Veengebied",colour:"#A15452"})};
+      // LHM map layers: info, isohypses for the view and values at the cursor (not data requests).
+      if (url==="/api/lhm-map/info") return {ok:true,status:200,json:async()=>({status:"ok",year:2020,version:"lv1",ready:true,
+        source:"LHM4.1-ZZ V35kpslr, 2020.",
+        products:[{key:"seepage",label:"Seepage / infiltration (base of layer 10)",unit:"mm/d",breaks:[-1,0,1],colours:["#a","#b","#c","#d"],
+            legend:[{label:"> 1 mm/d (seepage)",colour:"#d"},{label:"< -1 mm/d (infiltration)",colour:"#a"}]},
+          {key:"head-1",label:"Head, 1st aquifer (layers 11-20)",unit:"m NAP",breaks:[0],colours:["#e","#f"],legend:[{label:"> 0 m",colour:"#f"},{label:"< 0 m",colour:"#e"}]}],
+        aquifers:[{key:"1",name:"1st aquifer",label:"1st aquifer (layers 11-20)",layers:[11,20]},{key:"2",name:"2nd aquifer",label:"2nd aquifer (layers 22-30)",layers:[22,30]}]})};
+      if (url.startsWith("/api/lhm-map/contours")) { context.lhmContourUrls.push(url); return {ok:true,status:200,json:async()=>({aquifer:"1",interval:.5,
+        lines:[{level:-1,paths:[[[52.2,4.4],[52.21,4.41]]]},{level:-0.5,paths:[[[52.2,4.5],[52.21,4.51]],[[52.3,4.5],[52.31,4.51]]]}]})}; }
+      if (url.startsWith("/api/lhm-map/identify")) return {ok:true,status:200,json:async()=>({year:2020,seepage_mm_d:0.53,heads:{"1":-5.41,"2":-4.64}})};
       if (url.startsWith("https://service.pdok.nl/rws/ahn/wms")) return {ok:true,status:200,json:async()=>({features:[{properties:{value_list:"-1.234"}}]})};
       requests.push({url,options});
       if (options?.method==="POST") {
@@ -207,9 +218,9 @@ async function main() {
   // [map] basemaps chooses the basemaps; background maps come before the measurements, split by a line.
   const control=JSON.parse(vm.runInContext("JSON.stringify({base:layerControl.base,overlays:layerControl.overlays,className:layerControl.container.className})",context));
   assert.deepEqual(control.base,["OpenStreetMap","Aerial photo (PDOK, current)"],"Only the configured basemaps are offered.");
-  assert.deepEqual(control.overlays,["AHN elevation (PDOK)","Paleogeography (Vos et al.)","BRO borehole locations",
-    "Groundwater heads (2000-present)","Salinity measurement locations"]);
-  assert.equal(control.className,"layers-split-2","A line separates the two background maps from the measurements.");
+  assert.deepEqual(control.overlays,["AHN elevation (PDOK)","LHM fresh-salt model (present day)","Paleogeography (Vos et al.)",
+    "BRO borehole locations","Groundwater heads (2000-present)","Salinity measurement locations"]);
+  assert.equal(control.className,"layers-split-3","A line separates the three background maps from the measurements.");
   // The layer selection and legend float on the map; the legend lists only ticked layers.
   const mapPanels=vm.runInContext("map.getContainer().children",context);
   assert.deepEqual(JSON.parse(JSON.stringify(mapPanels.map(panel=>panel.id))),["map-layers-panel","map-legend-panel"]);
@@ -262,6 +273,37 @@ async function main() {
   assert.deepEqual([ahnLabels[1],ahnLabels.at(-1)],["-5 m NAP or lower","100 m or higher"]);
   vm.runInContext("map.layers.delete(ahnLayer);map.fire('overlayremove',{layer:ahnLayer})",context);
   assert.deepEqual(legendLabels(),[]);
+  // LHM (present day): one map layer; colour map, isohypses and opacity in its own panel.
+  context.lhmContourUrls=[];
+  vm.runInContext("map.layers.add(lhmGroup);map.fire('overlayadd',{layer:lhmGroup})",context);
+  await flush();
+  assert.equal(vm.runInContext("lhmMap.layer.url",context),"/api/lhm-map/tiles/seepage/{z}/{x}/{y}.png?v=lv1","Seepage is the default colour map.");
+  assert.equal(vm.runInContext("map.getPane('lhm').style.zIndex",context),"240");
+  assert.deepEqual(legendLabels(),["LHM 2020: Seepage / infiltration (base of layer 10)","> 1 mm/d (seepage)","< -1 mm/d (infiltration)"]);
+  vm.runInContext("lhmMap.controls.aquifer.value='1';lhmMap.controls.aquifer.handlers.change[0]()",context);
+  await tick(0);await flush();
+  assert.equal(context.lhmContourUrls.length,1);
+  assert.ok(context.lhmContourUrls[0].includes("aquifer=1")&&context.lhmContourUrls[0].includes("bbox=")&&context.lhmContourUrls[0].includes("interval=auto"));
+  assert.equal(vm.runInContext("lhmMap.contours.layers.size",context),3,"One line per contour path.");
+  assert.equal(legendLabels().at(-1),"Isohypses, 1st aquifer (layers 11-20), every 0.5 m");
+  assert.equal(vm.runInContext("lhmMap.controls.contourStatus.textContent",context),"Isohypses every 0.5 m (1st aquifer (layers 11-20)).");
+  vm.runInContext("map.fire('moveend',{})",context);await tick(300);await flush();
+  assert.equal(context.lhmContourUrls.length,2,"Panning or zooming redraws the isohypses for the new view.");
+  vm.runInContext("map.fire('mousemove',{latlng:{lat:52.26,lng:4.47},containerPoint:{x:100,y:50}})",context);
+  await tick(150);await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("mapHover.tip",context).children.map(row=>row.children.at(-1)))),
+    ["LHM 2020 seepage (upward): 0.53 mm/d","LHM 2020 head, 1st aquifer: -5.41 m NAP"]);
+  vm.runInContext("lhmMap.controls.product.value='head-1';lhmMap.controls.product.handlers.change[0]()",context);
+  assert.equal(vm.runInContext("lhmMap.layer.url",context),"/api/lhm-map/tiles/head-1/{z}/{x}/{y}.png?v=lv1");
+  assert.equal(legendLabels()[0],"LHM 2020: Head, 1st aquifer (layers 11-20)");
+  vm.runInContext("lhmMap.controls.product.value='';lhmMap.controls.product.handlers.change[0]()",context);
+  assert.equal(vm.runInContext("lhmGroup.hasLayer(lhmMap.layer)",context),false,"No colour map: only the isohypses stay.");
+  vm.runInContext("lhmMap.controls.aquifer.value='';lhmMap.controls.aquifer.handlers.change[0]()",context);
+  assert.equal(vm.runInContext("lhmMap.contours.layers.size",context),0);
+  vm.runInContext("map.layers.delete(lhmGroup);map.fire('overlayremove',{layer:lhmGroup})",context);
+  assert.equal(vm.runInContext("lhmMap.panel.panel.style.display",context),"none");
+  assert.deepEqual(legendLabels(),[]);
+  vm.runInContext("lhmMap.product='seepage'",context);
   // A folded panel hides its body; the fold button toggles it.
   const legendPanel=mapPanels[1],fold=legendPanel.children[0].children[1];
   assert.equal(legendPanel.className,"map-panel");

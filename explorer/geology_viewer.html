@@ -81,7 +81,8 @@
     .map-legend-list .legend-line { display: inline-block; vertical-align: middle; margin-right: 5px; }
     /* Map layers: background maps (AHN, paleogeography) above a line, measurements below it. */
     .layers-split-1 .leaflet-control-layers-overlays > label:nth-child(2),
-    .layers-split-2 .leaflet-control-layers-overlays > label:nth-child(3) {
+    .layers-split-2 .leaflet-control-layers-overlays > label:nth-child(3),
+    .layers-split-3 .leaflet-control-layers-overlays > label:nth-child(4) {
       border-top: 1px solid #d6e1e4; margin-top: 5px; padding-top: 5px; }
     /* The section's own floating panels (layers, legend) sit on the chart like the map's. */
     .section-frame { position: relative; }
@@ -97,6 +98,9 @@
     .paleo-controls label { margin: 0; font-size: 12px; }
     .paleo-controls input[type=range] { width: 100%; padding: 0; }
     .paleo-controls select { padding: 3px; font-size: 12px; }
+    .isohypse-label { background: rgba(255,255,255,.85); border-radius: 3px; padding: 0 3px; font-size: 11px;
+      color: #1f2937; white-space: nowrap; transform: translate(-50%,-50%); display: inline-block; }
+    .lhm-row { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
     .paleo-step { display: flex; align-items: center; gap: 6px; }
     .paleo-step button { padding: 1px 7px; }
     .paleo-step strong { flex: 1; text-align: center; font-size: 14px; }
@@ -141,7 +145,7 @@
 <header>
   <span id="server-status-dot" class="server-status-dot" data-state="checking" tabindex="0" role="status" aria-label="Server status: checking"></span>
   <h1>Hydrogeological system analysis</h1>
-  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model + paleogeography + AHN</p>
+  <p>Hydrogeology explorer &middot; GeoTOP + REGIS II + BRO boreholes and heads + NHI chloride + LHM fresh-salt model (sections and maps) + paleogeography + AHN</p>
 </header>
 <main>
   <div class="workspace">
@@ -1813,6 +1817,15 @@ function mapLegendEntries() {
     entries.push(["AHN ground level (DTM)",null,"heading"]);
     AHN_LEGEND.forEach(([label,colour])=>entries.push([label,colour,"square"]));
   }
+  if(shown(lhmGroup)&&lhmMap.data?.status==="ok"){
+    const product=lhmProduct();
+    if(product){
+      entries.push([`LHM ${lhmMap.data.year}: ${product.label}`,null,"heading"]);
+      product.legend.forEach(item=>entries.push([item.label,item.colour,"square"]));
+    }
+    const aquifer=lhmAquifer();
+    if(aquifer)entries.push([`Isohypses, ${aquifer.label}${lhmMap.interval?`, every ${lhmMap.interval} m`:""}`,LHM_CONTOUR_COLOUR,"line"]);
+  }
   const slice=paleo.data?.slices?.[paleo.index];
   if(shown(paleoGroup)&&slice){
     entries.push([`Paleogeography ${slice.label}`,null,"heading"]);
@@ -1956,6 +1969,141 @@ async function showPaleo() {
 function hidePaleo() {
   if(paleo.panel)paleo.panel.panel.style.display="none";
 }
+// LHM fresh-salt model results (present day): one map layer whose colour map (seepage or an
+// aquifer's head) and isohypses are chosen in a floating panel. Isohypses are contoured by the
+// server for the area in view, again after each pan or zoom.
+let lhmGroup=null;
+const LHM_CONTOUR_COLOUR="#1f2937";
+const lhmMap={data:null,product:"seepage",aquifer:"",interval:null,intervalChoice:"auto",opacity:.7,
+  layer:null,contours:null,panel:null,controls:null,timer:null,controller:null};
+try{Object.assign(lhmMap,(({product,aquifer,intervalChoice,opacity})=>Object.fromEntries(
+  Object.entries({product,aquifer,intervalChoice,opacity}).filter(([,value])=>value!==undefined)))(
+  JSON.parse(localStorage.getItem("lhm-map")||"{}")||{}));}catch{}
+function saveLhmMap() {
+  const {product,aquifer,intervalChoice,opacity}=lhmMap;
+  try{localStorage.setItem("lhm-map",JSON.stringify({product,aquifer,intervalChoice,opacity}));}catch{}
+}
+const lhmProduct=()=>lhmMap.data?.products?.find(product=>product.key===lhmMap.product)||null;
+const lhmAquifer=()=>lhmMap.data?.aquifers?.find(aquifer=>aquifer.key===lhmMap.aquifer)||null;
+function lhmClassColour(product,value) {
+  if(!product||!Number.isFinite(value))return null;
+  return product.colours[product.breaks.filter(limit=>value>=limit).length];
+}
+function lhmTileUrl() {
+  return `/api/lhm-map/tiles/${lhmMap.product}/{z}/{x}/{y}.png?v=${encodeURIComponent(lhmMap.data.version)}`;
+}
+function renderLhmPanel() {
+  const {controls,data}=lhmMap;if(!controls)return;
+  if(!data){controls.status.textContent="Loading...";return;}
+  if(data.status!=="ok"){controls.status.textContent=data.error||"LHM map layers are unavailable.";controls.status.className="error";return;}
+  controls.product.value=lhmMap.product;controls.aquifer.value=lhmMap.aquifer;controls.interval.value=lhmMap.intervalChoice;
+  controls.interval.disabled=!lhmMap.aquifer;
+  controls.opacityLabel.textContent=`Opacity (${Math.round(lhmMap.opacity*100)}%)`;
+  controls.status.className="muted";
+  controls.status.textContent=data.ready?data.source:"The first map request reads the model results (about half a minute).";
+  controls.status.title=data.aquitards||"";
+  controls.contourStatus.textContent=lhmMap.aquifer?(lhmMap.contourText||""):"";
+}
+function option(value,label) {const element=text("option",label);element.value=value;return element;}
+function buildLhmPanel() {
+  lhmMap.panel=mapPanel("map-lhm-panel","LHM model (present day)",{left:60,top:10});
+  const box=document.createElement("div");box.className="paleo-controls";
+  const productLabel=text("label","Colour map"),product=document.createElement("select");
+  const aquiferLabel=text("label","Isohypses (head contours), interval"),aquifer=document.createElement("select");
+  const interval=document.createElement("select"),isohypses=document.createElement("div");
+  isohypses.className="lhm-row";isohypses.append(aquifer,interval);interval.title="Isohypse interval";
+  interval.append(option("auto","Automatic"),...["0.1","0.25","0.5","1","2","5"].map(value=>option(value,`${value} m`)));
+  const opacityLabel=text("label",""),opacity=document.createElement("input");
+  opacity.type="range";opacity.min="0";opacity.max="100";opacity.value=String(Math.round(lhmMap.opacity*100));
+  const contourStatus=text("span","","muted"),status=text("span","","muted");
+  box.append(productLabel,product,aquiferLabel,isohypses,opacityLabel,opacity,contourStatus,status);
+  lhmMap.panel.body.append(box);
+  lhmMap.controls={product,aquifer,interval,opacity,opacityLabel,contourStatus,status};
+  product.addEventListener("change",()=>{lhmMap.product=product.value;saveLhmMap();updateLhmTiles();});
+  aquifer.addEventListener("change",()=>{lhmMap.aquifer=aquifer.value;saveLhmMap();loadLhmContours(0);renderLhmPanel();renderMapLegend();});
+  interval.addEventListener("change",()=>{lhmMap.intervalChoice=interval.value;saveLhmMap();loadLhmContours(0);});
+  opacity.addEventListener("input",()=>{lhmMap.opacity=Number(opacity.value)/100;lhmMap.layer?.setOpacity(lhmMap.opacity);saveLhmMap();renderLhmPanel();});
+}
+function fillLhmChoices() {
+  const {controls,data}=lhmMap;
+  controls.product.replaceChildren(option("","None"),...data.products.map(product=>option(product.key,product.label)));
+  controls.aquifer.replaceChildren(option("","None"),...data.aquifers.map(aquifer=>option(aquifer.key,aquifer.label)));
+  if(lhmMap.product&&!lhmProduct())lhmMap.product="seepage";
+  if(lhmMap.aquifer&&!lhmAquifer())lhmMap.aquifer="";
+}
+function updateLhmTiles() {
+  if(lhmMap.data?.status!=="ok")return;
+  if(!lhmMap.product){if(lhmMap.layer)lhmGroup.removeLayer(lhmMap.layer);}
+  else if(!lhmMap.layer){
+    lhmMap.layer=L.tileLayer(lhmTileUrl(),{pane:"lhm",maxZoom:19,opacity:lhmMap.opacity,
+      attribution:"LHM4.1-ZZ fresh-salt model (Deltares)"})
+      .on("load",()=>{if(!lhmMap.data.ready){lhmMap.data.ready=true;renderLhmPanel();}});
+    lhmGroup.addLayer(lhmMap.layer);
+  }else{
+    lhmMap.layer.setUrl(lhmTileUrl());
+    if(!lhmGroup.hasLayer?.(lhmMap.layer))lhmGroup.addLayer(lhmMap.layer);
+  }
+  hideMapHoverTip();renderLhmPanel();renderMapLegend();
+}
+// Isohypses for the area in view; a newer request (pan, zoom, other choice) drops older answers.
+function loadLhmContours(delay=300) {
+  clearTimeout(lhmMap.timer);lhmMap.controller?.abort();
+  if(!lhmMap.contours){lhmMap.contours=L.layerGroup();lhmGroup.addLayer(lhmMap.contours);}
+  if(!lhmMap.aquifer||lhmMap.data?.status!=="ok"||!map.hasLayer(lhmGroup)){
+    lhmMap.contours.clearLayers();lhmMap.interval=null;lhmMap.contourText="";renderLhmPanel();renderMapLegend();return;
+  }
+  lhmMap.timer=setTimeout(async()=>{
+    const controller=new AbortController();lhmMap.controller=controller;
+    const bounds=map.getBounds(),aquifer=lhmAquifer();
+    const bbox=[bounds.getWest(),bounds.getSouth(),bounds.getEast(),bounds.getNorth()].map(value=>value.toFixed(5)).join(",");
+    lhmMap.contourText="Loading isohypses...";renderLhmPanel();
+    let data;
+    try{
+      const response=await fetch(`/api/lhm-map/contours?aquifer=${lhmMap.aquifer}&bbox=${bbox}&interval=${lhmMap.intervalChoice}`,{signal:controller.signal});
+      data=await response.json();
+      if(response.status!==200)throw new Error(data.error||`HTTP ${response.status}`);
+    }catch(error){
+      if(controller.signal.aborted)return;
+      lhmMap.contourText=`Isohypses could not load: ${error.message}`;renderLhmPanel();return;
+    }
+    if(controller.signal.aborted)return;
+    lhmMap.contours.clearLayers();lhmMap.interval=data.interval;
+    const major=data.interval?data.interval*5:null;
+    for(const line of data.lines){
+      const isMajor=major&&Math.abs(line.level/major-Math.round(line.level/major))<1e-6;
+      const label=`${aquifer.name}: ${line.level} m NAP`;
+      for(const path of line.paths){
+        L.polyline(path,{color:LHM_CONTOUR_COLOUR,weight:isMajor?1.8:.9,opacity:.85,interactive:true})
+          .bindTooltip(label,{sticky:true}).addTo(lhmMap.contours);
+      }
+      // One label per level, halfway along its longest stretch.
+      const longest=line.paths.reduce((best,path)=>path.length>best.length?path:best,[]);
+      if(longest.length>=8){
+        L.marker(longest[Math.floor(longest.length/2)],{interactive:false,keyboard:false,
+          icon:L.divIcon({className:"",html:`<span class="isohypse-label">${line.level}</span>`,iconSize:null})}).addTo(lhmMap.contours);
+      }
+    }
+    lhmMap.contourText=data.lines.length?`Isohypses every ${data.interval} m (${aquifer.label}).`:"No isohypses in view.";
+    renderLhmPanel();renderMapLegend();
+  },delay);
+}
+async function showLhmMap() {
+  if(!lhmMap.panel)buildLhmPanel();
+  lhmMap.panel.panel.style.display="";
+  if(!lhmMap.data){
+    renderLhmPanel();
+    try{
+      const response=await fetch("/api/lhm-map/info");
+      lhmMap.data=response.status===200?await response.json():{status:"error",error:`LHM map layers could not load (HTTP ${response.status}).`};
+    }catch(error){lhmMap.data={status:"error",error:`LHM map layers could not load: ${error.message}`};}
+    if(lhmMap.data.status==="ok")fillLhmChoices();
+  }
+  updateLhmTiles();loadLhmContours(0);
+}
+function hideLhmMap() {
+  if(lhmMap.panel)lhmMap.panel.panel.style.display="none";
+  clearTimeout(lhmMap.timer);lhmMap.controller?.abort();
+}
 // The landscape unit under the cursor, shown in the panel (debounced; stale answers dropped).
 // Map tooltip at the cursor: the paleogeographic unit (with its legend colour) and/or the AHN
 // ground level, for whichever of those layers is shown. Looked up once the mouse rests (150 ms);
@@ -1983,20 +2131,24 @@ async function ahnAt(latlng,signal) {
 }
 function identifyAtCursor(event) {
   const paleoOn=Boolean(paleo.layer&&paleoGroup&&map.hasLayer(paleoGroup)),ahnOn=Boolean(ahnLayer&&map.hasLayer(ahnLayer));
+  const lhmOn=Boolean(lhmGroup&&map.hasLayer(lhmGroup)&&lhmMap.data?.status==="ok"&&(lhmMap.product||lhmMap.aquifer));
   hideMapHoverTip();
-  if((!paleoOn&&!ahnOn)||vertexDrag||!event.latlng)return;
+  if((!paleoOn&&!ahnOn&&!lhmOn)||vertexDrag||!event.latlng)return;
   const point=event.containerPoint;
   mapHover.timer=setTimeout(async()=>{
     const controller=new AbortController();mapHover.controller=controller;
     const slice=paleoOn?paleo.data.slices[paleo.index]:null;
-    const [unit,ground]=await Promise.all([
+    const [unit,ground,lhm]=await Promise.all([
       paleoOn?fetch(`/api/paleo/identify?year=${slice.year}&lat=${event.latlng.lat}&lon=${event.latlng.lng}`,{signal:controller.signal})
         .then(response=>response.json()).catch(()=>null):null,
       ahnOn?ahnAt(event.latlng,controller.signal).catch(()=>undefined):undefined,
+      lhmOn?fetch(`/api/lhm-map/identify?lat=${event.latlng.lat}&lon=${event.latlng.lng}`,{signal:controller.signal})
+        .then(response=>response.ok?response.json():null).catch(()=>null):null,
     ]);
     if(controller.signal.aborted)return;
     const tip=mapHoverTip(),rows=[];
     if(paleoOn&&unit&&unit.year===slice.year)rows.push([`${slice.label}: ${unit.unit||"not mapped"}`,unit.unit?unit.colour:null]);
+    if(lhmOn&&lhm)rows.push(...lhmHoverRows(lhm));
     if(ahnOn&&ground!==undefined)rows.push([`AHN ground level: ${ground===null?"no data":`${ground.toFixed(2)} m NAP`}`,null]);
     if(!rows.length)return;
     tip.replaceChildren(...rows.map(([label,colour])=>{
@@ -2007,6 +2159,21 @@ function identifyAtCursor(event) {
     Object.assign(tip.style,{left:`${Math.round(point.x+14)}px`,top:`${Math.round(point.y+14)}px`});
     tip.hidden=false;
   },150);
+}
+function lhmHoverRows(values) {
+  const rows=[],product=lhmProduct(),year=lhmMap.data.year;
+  const headRow=key=>{
+    const aquifer=lhmMap.data.aquifers.find(item=>item.key===key),value=values.heads?.[key];
+    return [`LHM ${year} head, ${aquifer.name}: ${value===null||value===undefined?"no data":`${value.toFixed(2)} m NAP`}`,
+      product?.key===`head-${key}`?lhmClassColour(product,value):null];
+  };
+  if(product?.key==="seepage"){
+    const value=values.seepage_mm_d;
+    const kind=value===null?"":Math.abs(value)<.005?" (none)":value>0?" seepage (upward)":" infiltration (downward)";
+    rows.push([`LHM ${year}${kind}: ${value===null?"no data":`${Math.abs(value).toFixed(2)} mm/d`}`,lhmClassColour(product,value)]);
+  }else if(product)rows.push(headRow(product.key.replace("head-","")));
+  if(lhmMap.aquifer&&product?.key!==`head-${lhmMap.aquifer}`)rows.push(headRow(lhmMap.aquifer));
+  return rows;
 }
 function renderHeadLocations() {
   const data=headLocations;
@@ -2587,6 +2754,11 @@ $("download").onclick=()=>{
         .on("tileerror",()=>setStatus("AHN elevation tiles could not load from PDOK. Check internet access.",true));
       overlays["AHN elevation (PDOK)"]=ahnLayer;
     }
+    if(sourceOn("lhm")){
+      // Above the basemap and AHN, under the paleogeography.
+      const pane=map.createPane?.("lhm");if(pane)pane.style.zIndex="240";
+      lhmGroup=L.layerGroup();overlays["LHM fresh-salt model (present day)"]=lhmGroup;
+    }
     if(sourceOn("paleo")){
       // Just above the basemap (tile pane, z-index 200), below the vector overlays.
       const pane=map.createPane?.("paleo");if(pane)pane.style.zIndex="250";
@@ -2604,6 +2776,9 @@ $("download").onclick=()=>{
     map.on("overlayadd overlayremove",renderMapLegend);
     map.on("overlayadd",event=>{if(event.layer&&event.layer===paleoGroup)showPaleo();});
     map.on("overlayremove",event=>{if(event.layer&&event.layer===paleoGroup)hidePaleo();});
+    map.on("overlayadd",event=>{if(event.layer&&event.layer===lhmGroup)showLhmMap();});
+    map.on("overlayremove",event=>{if(event.layer&&event.layer===lhmGroup)hideLhmMap();});
+    map.on("moveend",()=>{if(lhmGroup&&map.hasLayer(lhmGroup)&&lhmMap.aquifer)loadLhmContours();});
     applySourceSwitches();
     map.on("overlayadd",event=>{
       if(event.layer===salinityMarkers){$("reload-salinity-locations").disabled=false;queueSalinityLocations();}

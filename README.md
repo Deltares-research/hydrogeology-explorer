@@ -8,7 +8,7 @@ Draw a line on a map of the Netherlands and see the hydrogeology along it, in on
   completed with DINOloket archive series that BRO does not hold;
 - **NHI groundwater salinity**: the interpolated 3D chloride (p25/p50/p75) and the measurements;
 - **LHM fresh-salt model** (LHM4.1-ZZ): chloride, heads and flow lines, per model year with its sea-level rise,
-  also as a movie;
+  also as a movie; on the map, present-day seepage/infiltration, heads per aquifer and isohypses;
 - **paleogeographic maps** of the Netherlands (Vos et al.): 13 time slices from 9000 BC to 2000 AD on
   the map, semi-transparent over the present-day map;
 - **AHN ground level** (PDOK): an elevation map layer, and the ground-level line in every section;

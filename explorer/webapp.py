@@ -290,9 +290,50 @@ class Handler(BaseHTTPRequestHandler):
             LOGGER.exception("Paleogeographic request failed: %s", self.path)
             self.send_json(500, {"error": "Paleogeographic request failed; see the server log."})
 
+    def lhm_map_get(self) -> None:
+        """LHM map layers (present day): GET info (JSON), tiles (PNG), identify and contours (JSON)."""
+        if not config.enabled("lhm"):
+            self.send_json(403, {"error": "This data source is switched off in config.toml ([sources])."})
+            return
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        value = lambda name: query.get(name, [""])[0]
+        lhm_map = importlib.import_module("lhm_map")
+        # The first request after a fresh install derives the national grids (about half a minute).
+        first = "" if lhm_map.ready() else " (reading the model results, first time only)"
+        try:
+            if url.path == "/api/lhm-map/info":
+                self.send_json(200, lhm_map.info())
+            elif match := re.fullmatch(r"/api/lhm-map/tiles/([a-z0-9-]+)/(\d+)/(\d+)/(\d+)\.png", url.path):
+                product, (z, x, y) = match.group(1), map(int, match.groups()[1:])
+                with tracked(f"LHM map tiles, {product}{first}"):
+                    png = lhm_map.tile(product, z, x, y)
+                self.send_png(png, immutable="v" in query)
+            elif url.path == "/api/lhm-map/identify":
+                with tracked(f"LHM values at the cursor{first}"):
+                    found = lhm_map.identify(float(value("lon")), float(value("lat")))
+                self.send_json(200, found)
+            elif url.path == "/api/lhm-map/contours":
+                bbox = tuple(float(part) for part in value("bbox").split(","))
+                if len(bbox) != 4:
+                    raise ValueError("bbox must be west,south,east,north.")
+                interval = float(value("interval")) if value("interval") not in ("", "auto") else None
+                with tracked(f"LHM isohypses, aquifer {value('aquifer')}{first}"):
+                    found = lhm_map.contours(value("aquifer"), bbox, interval)
+                self.send_json(200, found)
+            else:
+                self.send_json(404, {"error": "Not found"})
+        except (ValueError, FileNotFoundError) as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception:
+            LOGGER.exception("LHM map request failed: %s", self.path)
+            self.send_json(500, {"error": "LHM map request failed; see the server log."})
+
     def do_GET(self) -> None:
         if self.path.startswith("/api/paleo/"):
             self.paleo_get()
+        elif self.path.startswith("/api/lhm-map/"):
+            self.lhm_map_get()
         elif self.path.startswith("/api/jobs/"):
             identifier = self.path.removeprefix("/api/jobs/")
             with JOB_LOCK:

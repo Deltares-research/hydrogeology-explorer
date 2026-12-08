@@ -26,7 +26,7 @@ The server binds only to localhost (<http://127.0.0.1:8765> by default; set `[se
    panel by its title bar to move it, and use its arrow button to fold it
    away; position and folded state are remembered in your browser (on a
    narrow screen they start folded). In **Map layers**, the background maps
-   (AHN elevation, paleogeography) come first; below a line follow the
+   (AHN elevation, LHM model, paleogeography) come first; below a line follow the
    measurement layers (boreholes, heads, salinity). The basemaps are
    **OpenStreetMap**, **Aerial photo (PDOK, current)** (the national
    high-resolution orthophoto, `Actueel_orthoHR`) and **Satellite (Esri World
@@ -972,6 +972,54 @@ and keeps them in `paleo-tiles.sqlite3` in the cache folder. Tile URLs carry the
 GeoPackage's version, so re-converting replaces both cached and browser-cached tiles.
 Stop the explorer before re-converting: Windows cannot replace the GeoPackage while the
 explorer has it open (the conversion then says so and keeps its result next to it).
+
+## LHM model results on the map (present day)
+
+Tick **LHM fresh-salt model (present day)** in the **Map layers** panel to show results of
+the LHM4.1-ZZ run (V35kpslr) for 2020 on the map. Later model years are shown only in the
+sections. A panel **LHM model (present day)** opens on the map (movable and foldable like
+the other panels). In it you choose:
+
+- **Colour map**: *Seepage / infiltration (base of layer 10)*, a head per aquifer, or
+  *None*.
+  - **Seepage / infiltration** is the vertical flow through the bottom of model layer 10,
+    the resistant base of the Holocene cover. It is read from `bdgflf` and divided by the
+    cell area (250 x 250 m), in mm/day. Blue is seepage (upward, positive). Orange to
+    brown is infiltration (downward, negative).
+  - **Heads** are in m NAP, as point-water heads (`head`), comparable to measured screen
+    heads.
+- **Isohypses (head contours)** for one aquifer, with an interval: *Automatic* (at most
+  about 25 levels in view) or a fixed 0.1-5 m. They are contoured by the server for the
+  area in view, again after each pan or zoom. Every fifth line is thicker, each level is
+  labelled once, and hovering a line names its level.
+- **Opacity** of the colour map.
+
+The **Legend** lists the colour classes and the isohypse aquifer and interval. Resting the
+mouse on the map shows the values under the cursor: seepage or infiltration, the head of
+the coloured aquifer, and the head of the isohypse aquifer when that is a different one.
+
+**Aquifers.** LHM has 39 model layers. They were grouped into aquifers from the model's
+own conductivities (kh and kv per layer: national medians, and the share of cells where a
+layer acts as an aquitard):
+
+| Aquifer | Layers | Separated from the next by |
+|---|---|---|
+| (Holocene cover) | 1-9 | layer 10, base of the cover (kh ~0, c ~40 d) |
+| 1st | 11-20 | layer 21 (c ~10 d, an aquitard in about half the country) |
+| 2nd | 22-30 | layers 31-32 (main clay aquitard, c ~30-120 d) |
+| 3rd | 33-35 | layer 36 (c ~110 d) |
+| 4th | 37 | layer 38 (c ~90 d) |
+| 5th | 39 | - |
+
+Layers 16 and 26 are less permeable in places but are kept within their aquifer. The head
+of an aquifer is the transmissivity-weighted mean (kh x thickness) of its layers' heads,
+so thin or pinched-out layers count for little.
+
+The map layer needs the converted zarr store (`[paths] lhm_zarr`). The first map request
+reads the 2020 results and derives the national grids (about half a minute). The server
+status shows this as "reading the model results, first time only". The grids are kept in
+the cache folder (`lhm-map-<version>.npz`), so later starts open them at once. They are
+derived again when the store changes.
 
 ## AHN ground level
 
